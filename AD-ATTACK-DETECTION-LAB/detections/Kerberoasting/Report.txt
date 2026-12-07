@@ -1,0 +1,157 @@
+Summary: 
+	Attacker can abuse a valid Kerberos TGT to obtain a TGS, TGS can also be obtained by network sniffing, both ways, when an attacker obtains the TGS he can use Brute force to break it depending on it's encryption algorithm and Password strength.
+	
+	SPNs uniquely identify a single service instance on a specific host, one service account can have multiple SPNs. SPNs list is accessible by all users on system regardless of their privileges.
+	
+	Mapping this MITRE ATT&CK T1558.003 - Mitigations and Detection strategies:
+		Mitigating this blind spot will be though:
+			Encrypting Sensitive information using hard-to-crack encryptions: AES, T-DES
+			Password policies: increase strength of passwords to be long, contains variant characters.
+			Limit service accounts to minimal required privileges, so a cracked service account can do little.
+			Use AES-only Kerberos instead of RC4 for service accounts.
+			Use long random passwords, or group managed service accounts (gMSA) whose passwords rotate automatically.
+		Detection:
+			monitor for anomalous Kerberos TGS requests under EVENT ID: 4769, with weak encryption algorithms (ex: RC4, etype: 23, 0x17)
+			monitor amount of requests for TGS in a short period
+			monitor service accounts targeted in abnormal usage depending on Baseline
+		
+Goal: 
+	If an attacker requests a service tickets (from TGS) for service account, I expect Security event 4769 on Domain controller for a user account service name (not a computer), 
+	will be monitoring for RC4 etype 23,0x17 type of encryption.
+	will be looking after one account requesting several different services in a short time.
+
+
+Categorization:
+	Technique: T1558 	Sub Technique: T1558.003 	Tactic: Credential Access TA0006
+
+Technical Context:
+
+	tests:
+		1- dir \\DC01.AdLab.local\SYSVOL | A ticket for a computer account | BENIGN
+		2- powershell -c "Add-Type -AssemblyName System.IdentityModel; New-Object System.IdentityModel.Tokens.KerberosRequestorSecurityToken -ArgumentList 'MSSQLSvc/sql01.AdLab.local:1433'" 
+		| one request for SQLs SPN | depends on context, to be decided after investigation
+		3.1- powershell -c "Add-Type -AssemblyName System.IdentityModel; New-Object System.IdentityModel.Tokens.KerberosRequestorSecurityToken -ArgumentList 'HTTP/web01.AdLab.local:80'"
+		3.2- powershell -c "Add-Type -AssemblyName System.IdentityModel; New-Object System.IdentityModel.Tokens.KerberosRequestorSecurityToken -ArgumentList 'FTP/ftp01.AdLab.local:21'" 
+		3.3- powershell -c "Add-Type -AssemblyName System.IdentityModel; New-Object System.IdentityModel.Tokens.KerberosRequestorSecurityToken -ArgumentList 'MSSQLSvc/sql01.AdLab.local:1433'"
+		| Three Requests in a row for : web,Backup,SQL within 1 minute | Suspicious
+
+	
+	Timing of each test:
+	on cmd as fadi: 
+		Benign: 3/12/2026 13:09	
+		SQL: 3/12/2026 13:11
+		(svc-web, svc-backup, sql): 3/12/2026 13:22
+
+		NOTICE: the commands were run twice, and some were rejected on the first try. The 4769 timestamps on DC01 are accurate and match the run log above. The WS01 Sysmon 1 and 4104 timestamps (13:08:53, 13:32:40 to 13:33:06) belong to a different run than the 4769 events, so they are not a match for each other and are not used as a time match. Possible cause for the missing 4769 on the second run: Windows reuses a cached ticket instead of requesting a new one (not confirmed). Next time run klist purge before each test.
+
+
+	Evidence Table:
+		timestamp			|test				| machine 	 	|event		|KeyFields 					|Encryption Type  	|Ip Address 		|User 		 	|Level
+		Dec 3,2026 13:08:33.242 	 check tests: 1			 DC01.AdLab.local 	 4769		 TargetUserName,ServiceName,Ip,EncryptionType	 0x12 AES-256		 ::ffff:192.168.56.30	 Fadi@ADLAB.LOCAL	 Information
+		Dec 3,2026 13:08:33.248		 check tests: 1			 DC01.AdLab.local	 5140		 sharename, Ip, SubjectUserName			 N/A			 192.168.56.30		 Fadi			 Information
+		Dec 3,2026 13:10:35.383		 check tests: 2			 DC01.AdLab.local	 4769		 TargetUserName,ServiceName,Ip,EncryptionType 	 0x17 RC4		 ::ffff:192.168.56.30	 Fadi@ADLAB.LOCAL	 Information
+		Dec 3,2026 13:21:35.316		 check tests: 3.1		 DC01.AdLab.local	 4769		 TargetUserName,ServiceName,Ip,EncryptionType 	 0x17 RC4		 ::ffff:192.168.56.30	 Fadi@ADLAB.LOCAL	 Information
+		Dec 3,2026 13:21:26.344		 check tests: 3.2		 DC01.AdLab.local	 4769		 TargetUserName,ServiceName,Ip,EncryptionType 	 0x17 RC4		 ::ffff:192.168.56.30	 Fadi@ADLAB.LOCAL	 Information
+		Dec 3,2026 13:21:16.821		 check tests: 3.3 		 DC01.AdLab.local	 4769		 TargetUserName,ServiceName,Ip,EncryptionType 	 0x17 RC4		 ::ffff:192.168.56.30	 Fadi@ADLAB.LOCAL	 Information
+		Dec 3,2026 13:33:06.558		 check tests: 3.1		 WS01.AdLab.Local	 1		 Commandline,User				 N/A			 N/A			 ADLAB\Fadi		 N/A
+		Dec 3,2026 13:32:54.488		 check tests: 3.2		 WS01.AdLab.Local	 1		 Commandline,User				 N/A			 N/A			 ADLAB\Fadi		 N/A
+		Dec 3,2026 13:32:40.438		 check tests: 3.3		 WS01.AdLab.Local	 1		 Commandline,User				 N/A			 N/A			 ADLAB\Fadi		 N/A
+		Dec 3,2026 13:08:53.667		 check tests: 2 		 WS01.AdLab.Local	 1		 Commandline,User				 N/A			 N/A			 ADLAB\Fadi		 N/A
+		Dec 3,2026 13:33:06.877		 check tests: 3.1		 WS01.AdLab.Local	 4104		 ScripBlockText,level				 N/A			 N/A			 N/A		 	 warning
+		Dec 3,2026 13:32:54.890		 check tests: 3.2		 WS01.AdLab.Local	 4104		 ScripBlockText,level				 N/A			 N/A			 N/A		 	 warning
+		Dec 3,2026 13:32:40.634 	 check tests: 3.3		 WS01.AdLab.Local	 4104		 ScripBlockText,level				 N/A			 N/A			 N/A		 	 warning
+		Dec 3,2026 13:08:55.488		 check tests: 2 		 WS01.AdLab.Local	 4104		 ScripBlockText,level				 N/A			 N/A			 N/A		 	 warning
+		
+
+	Pivot:
+		Start: 4769 at Dec 3,2026 13:08:33.242 user Fadi@AdLab.Local from machine WS01: IP 192.168.56.30
+		Search: event.code: 4769 and winlog.event_data.TicketEncryptionType: 0x17
+		Found: multiple requests for services: svc-web, svc-backup and sql started at Dec 3,2026 13:10:35.383 when use Fadi requested access to Sql service, from same Ip address & user 10 mins later 3 requests sent in less than 		a minute, checked on powershell scripts and it validates our theory, found the scripts/commands used to request the service
+		Finding: in this context and evidences I believe test 2 and 3 are suspicous and need to be escalated, regarding Test 1, I believe it's Benign, normal user trying to access SYSVOL.
+		Open Question:what if attacker used SYSVOL to access in search for old scripts containing passwords in SYSVOL in order to find passwords?
+
+
+	Baseline:
+		Baseline shows that accessing DC01$, Administrator, WS01$, krbtgt and user accounts are normal/routine and have high count.
+		But accessing specific services like Backup and sql , svc-web is extremely rare.
+		Also our baseline shows that Encryption type is normally AES 256 0x12, only with the rare services it was RC4, which is a weaker algorithm. This do indicate an attack or services representing a threat to our system.
+	 
+	Detection:
+		test 2,3 are different from test 1, although they both access a service, but test 1 uses standard windows file-browsing through cmd.exe/smb client. 
+		Whereas it uses powershell to invoke the .NET class  KerberosRequestorSecurityToken.
+		Attackers use this specific class to force the domain controller to issue a TGS service ticket into memory without connecting to target service.
+		Test 2,3 leave signatures on 4104 and Sysmon 1, test 1 generates zero powershell event 4104.
+		
+		Conditions to use in this rule:
+		will target security event 4769 generated on DC01.
+		targeting alert on weak encryptions like the RC4 | 0x17 type 23.
+		to reduce false positives will exclude compute accounts ending in $, krbtgt and routine user targets in Baseline.
+		will focus on service accounts & who accesses SPN lists
+		target one TargetUserName/Ip requesting tickets for multiple distinct service accounts/SPNs within short time.
+		Attackers can evade by slowing their requesting pace to bypass thresholds
+		also RC4 usage is a strong signal not a rule by itself	
+		attacker could evade the 4104 Sysmon 1 alerts to request TGS, they can evade it by using Python/,.NET/C#
+		
+		after a research we found out that we can handle bursts by using alerting + lens table for quick triage and tuning:
+		will group conditions by targetusername over a period of time 1-5 mins and gets triggered when specific account crosses a threshold.
+		to spot rapid multi-service requests, and explicitly accept the blind spots—low-and-slow enumeration, single-SPN requests, and noisy legitimate service accounts.
+
+		a rule requiring RC4 misses an attacker who gets AES tickets, so the burst pattern carries the detection.
+
+
+		Prediction table:
+		Test				Label			Should it fire?		Did it?
+		SYSVOL				BENIGN			NO			NO
+		One SPN				Logged for review	NO			NO	
+		3 SPNs in a minute		SUSPICIOUS		YES			YES
+		three requests 10 minutes apart	SUSPICIOUS		miss (low and slow)	NO	
+
+
+
+
+		Query v.1: 
+		event.code: "4769" and winlog.event_data.TicketEncryptionType: "0x17" and not winlog.event_data.ServiceName: (*$ or "krbtgt") and not winlog.event_data.TargetUserName: *$@*
+		Threshold settings: 
+		Group by: winlog.event_data.TargetUserName (and optionally source.ip)
+
+		Threshold: >= 3
+
+		Count unique values of (Cardinality): winlog.event_data.ServiceName
+
+		Schedule / Lookback window: Run every 1 minute with a 5 minute lookback (catches bursts like Test 3 where 3 services were requested within ~20 seconds at 13:21:16–13:21:35).
+	Response:
+		Which account asked for the tickets, from which machine, and is that normal for that account?
+		How many different service accounts were requested, and over what time?
+		Which encryption type was returned?
+		What can those service accounts do (their privileges and where they log on)?
+		Did the same source later log on to those services or machines?
+		Escalate when one account asks for several distinct service accounts within minutes, or when any privileged service account is targeted.
+
+
+
+
+after testing the rule v.1 over the whole timeline of our system; we found:
+6 results, after investigating those 6 results we can confirm that they are all our tests.
+therefore we can conclude that we have no false positive.
+6 matches against 4 expected service-account tickets (1 for test 2 plus 3 for test 3). Explanation given: the commands were run twice and some were rejected on the first try, so the extra matches come from those repeated runs.
+
+
+
+priority and response:
+Impact : 2 SPN accounts are ordinary accounts with no privileges, they give little info, but useful in for contextual attackers
+Confidence: 3 because in the baseline nothing except our own tests ever requests tickets for user-account services
+Score: 5. HIGH
+
+
+Blind spots:
+	Cracking happens offline on the attacker's machine, so no log shows it. The rule only sees the ticket request.
+	Low-and-slow requests below the threshold are missed (the 10 minutes apart test).
+	A single SPN request is not alerted, it is only logged for review.
+	An attacker who gets AES tickets is missed by the RC4 condition, so the burst pattern carries the detection.
+	RC4 here comes from how our three SPN accounts are configured, not only from attacker behaviour.
+	Requests made by tools other than PowerShell (Python, .NET code) leave no 4104, the 4769 is the only evidence.
+	Small lab with one workstation and ordinary accounts, so the baseline is limited.
+	The burst threshold was checked with a Lens table, a live alert rule was not confirmed.
+	The commands were run twice, so the WS01 events do not match the 4769 timestamps.
+
+

@@ -1,0 +1,836 @@
+Windows service attack:
+	The attacker installs a service that runs his program.
+Why?
+	a service starts at boot, runs as SYSTEM and survives reboots, it's persistence and sometimes privileges escalation.
+
+**IMPORTANT**
+	----> Creating a service needs admin rights, so your attacker here is an administrator.
+
+we did a dry run before to test events in dashboard and logs, what we have is:
+- 7045(System log event) records the install, in fields:
+	ServiceName, ImagePath, winlog.user.name(who created service not which account it runs on) ServiceType
+- Sysmon13 fires on registry values under:
+		Services\<ServiceName>(ImagePath, Start). Start = 4 is the DELETE
+	What are the registry values in the first place?
+		Windows doesn't have a dedicated "services database", so it uses the Registry itself to store the configuration for every background service/hardware driver on system.
+		so when we install, configure or delete a service, windows translate actions into changes inside: HKLM\SYSTEM\CURRENTCONTROLSET\SERVICES\<ServiceName>
+
+	Important fields: TargetObject(the full keyand value name), winlog.event_data.details(payload of command, path, registry value type), winlog.event_data.image(full path of the program that made the change), winlog.event_data.User
+- Sysmon1 records sc.exe, covers only this execution tool just like schtasks.exe in Task attack
+- 4697(Security event) logs every service install including Windows's own per-user services, so it will be noisy, important fields: ServiceName, ServiceFileName, SubjectUserName, SubjectLogonId
+
+
+Predictions:
+we will test these services:
+CleanSvc, PublicSvc, CmdSvc after a research we found that they all use sc create and never started on their own, so every test will generate the exact same 4 installation events
+	**(no execution for notepad.exe, svc.exe, cmd.exe)
+
+	7045: records new service installation: ServiceName, ImagePath, ServiceType, AccountName, StartType
+	4697: records service installation: ServiceName, ServiceFileName, SubjectUserName, SubjectLogonId
+	Sysmon1: covers the execution of sc.exe and views the full commandline that ran it
+	Sysmon13: registry keys under: HKLM\System\CurrentControlSet\Services\<ServiceName>
+			such as: \ImagePath, \Start.
+we need to get the event creator name through:
+	4697: gives us as mentioned above: SubjectUserName, SubjectLogonId
+	7045: gives us as mentioned above: AccountName(tells us which account the service runs as), Winlog.user.name(tells us who created the service)
+	Sysmon1: gives us User, LogonId who launched sc.exe and commandline
+	
+	Sysmon13: registry keys are written by Services.exe, Sysmon13 proves services registry entries were written not which administrator requested them.
+
+
+if attacker used powershell instead of sc.exe?
+	the only thing that changes is that sysmon1, it will tell us about powershell.exe instead of sc.exe, other events are method-independent
+
+we also need to detect whether a privilege escalation happened, how?
+	the escalation signal is a service running as LocalSystem with an unusual ImagePath
+
+
+**Note** around 35% of the predictions were learned from MITRE ATT&CK T1543.003 Detection Startegy.
+
+
+now let's study the normal traffic in order to understand our baseline, we can't build full baseline therefore we're studying samples, but this is no substitute of baseline at all.
+
+ we're starting on event 7045:
+we will be looking over the last 60 days, we have 54 docs containing event 7045.
+
+
+1 on 5th October 2026 09:16:00.202 -> (2 docs same exact time same content)
+	ImagePath:
+		"C:\Program Files (x86)\Microsoft\Edge\Application\86.0.622.38\elevation_service.exe"
+	ServiceName: 
+		Microsoft Edge Elevation Service (MicrosoftEdgeElevationService)
+	Service Type:
+		user mode service
+	creator:
+		SYSTEM
+2 on 5th October 2026 09:17:20.570 -> (2 docs same exact time same content)
+	ImagePath:
+		%SystemRoot%\system32\svchost.exe -k print
+	ServiceName:
+		Printer Extensions and Notification
+	ServiceType:
+		user mod service
+	creator:
+		SYSTEM
+3 Oct 5, 2026 @ 20:11:14.449 -> (2 docs same exact time same content)
+	ImagePath:
+		\SystemRoot\System32\drivers\E1G6032E.sys
+	ServiceName:
+		Intel(R) PRO/1000 NDIS 6 Adapter Driver
+	ServiceType:
+		kernel mode driver
+	creator:
+		SYSTEM
+4 Oct 7, 2026 @ 13:04:23.432 ->
+	ImagePath:
+		%SystemRoot%\system32\svchost.exe -k print
+	ServiceName:
+		Printer Extensions and Notifications
+	ServiceType:
+		Printer Extensions and Notifications
+	creator:
+		SYSTEM
+5 Oct 7, 2026 @ 20:43:22.388 -> (2 docs same exact time same content)
+	ImagePath:
+		C:\ProgramData\Microsoft\Windows Defender\Definition Updates\Default\MpKslDrv.sys
+	ServiceName:
+		MpKslDrv
+	ServiceType:
+		kernel mode driver
+	creator:
+		SYSTEM
+6 Oct 8, 2026 @ 00:01:04.029 ->
+	ImagePath:
+		\SystemRoot\System32\drivers\E1G6032E.sys
+	ServiceName:
+		Intel(R) PRO/1000 NDIS 6 Adapter Driver
+	ServiceType:
+		kernel mode driver
+	creator:
+		SYSTEM
+7 Oct 8, 2026 @ 00:01:16.971 ->
+	ImagePath:
+		"C:\Program Files (x86)\Microsoft\Edge\Application\92.0.902.67\elevation_service.exe"
+	ServiceName:
+		Microsoft Edge Elevation Service (MicrosoftEdgeElevationService)
+	ServiceType:
+		user mode service
+	creator:
+		SYSTEM
+
+8 Oct 10, 2026 @ 18:27:34.292 -> (2 docs same exact time same content)
+	ImagePath:
+		C:\Windows\Sysmon64.exe
+	ServiceName:
+		Sysmon64
+	ServiceType:
+		user mode service
+	creator:
+		Administrator
+
+9 Oct 10, 2026 @ 18:27:34.326  -> (2 docs same exact time same content)
+	ImagePath:
+		C:\Windows\SysmonDrv.sys
+	ServiceName:
+		SysmonDrv
+	ServiceType:
+		kernel mode driver
+	creator:
+		Administrator
+10 Oct 10, 2026 @ 23:03:26.381 -> (2 docs same exact time same content)
+	ImagePath:
+		C:\ProgramData\Microsoft\Windows Defender\Definition Updates\Default\MpKsl0d13a63b.sys
+	ServiceName:
+		MpKsl0d13a63b
+	ServiceType:
+		kernel mode driver
+	creator:
+		System
+11 Oct 11, 2026 @ 04:58:34.219 -> (2 docs same exact time same content)		
+	ImagePath:
+		system32\DRIVERS\VBoxGuest.sys
+	ServiceName:
+		VirtualBox Guest Driver
+	ServiceType: 
+		kernel mode driver
+	creator:
+		System
+12 Oct 11, 2026 @ 04:58:38.657 -> (2 docs same exact time same content)
+	ImagePath:
+		\SystemRoot\System32\drivers\VBoxWddm.sys
+	ServiceName:
+		VBoxWddm
+	ServiceType: 
+		kernel mode driver
+	creator:
+		System
+13 Oct 11, 2026 @ 04:58:46.215 -> (2 docs same exact time same content)
+	ImagePath:
+		\SystemRoot\system32\DRIVERS\VBoxMouse.sys
+	ServiceName:
+		VirtualBox Guest Mouse Service
+	ServiceType: 
+		kernel mode driver
+	creator:
+		Administrator
+14 Oct 11, 2026 @ 04:58:46.449 -> (2 docs same exact time same content)
+	ImagePath:
+		%SystemRoot%\System32\VBoxService.exe
+	ServiceName:
+		VirtualBox Guest Additions Service
+	ServiceType: 
+		user mode service
+	creator:
+		Aministrator
+15 Oct 11, 2026 @ 04:58:46.777  -> (2 docs same exact time same content)
+	ImagePath:
+		\SystemRoot\System32\drivers\VBoxSF.sys
+	ServiceName:
+		VirtualBox Shared Folders
+	ServiceType: 
+		kernel mode driver
+	creator:
+		Aministrator
+16 Oct 11, 2026 @ 10:28:02.291 ->
+	ImagePath:
+		C:\Windows\Sysmon64.exe
+	ServiceName:
+		Sysmon64
+	ServiceType: 
+		user mode service
+	Creator:
+		-
+17 Oct 11, 2026 @ 10:28:02.302 -> 
+	ImagePath:
+		C:\Windows\SysmonDrv.sys
+	ServiceName:
+		SysmonDrv
+	ServiceType: 
+		kernel mode driver
+	creator:
+		-
+18 Oct 11, 2026 @ 21:21:20.542 -> 
+	ImagePath:
+		system32\DRIVERS\VBoxGuest.sys
+	ServiceName:
+		VirtualBox Guest Driver
+	ServiceType: 
+		kernel mode driver
+	creator:
+		SYSTEM
+19 Oct 11, 2026 @ 21:21:24.761 -> 
+	ImagePath:
+		\SystemRoot\System32\drivers\VBoxWddm.sys
+	ServiceName:
+		VBoxWddm
+	ServiceType: 
+		kernel mode driver
+	creator:
+		SYSTEM
+20 Oct 11, 2026 @ 21:21:30.675 ->
+	ImagePath:
+		\SystemRoot\system32\DRIVERS\VBoxMouse.sys
+	ServiceName:
+		VirtualBox Guest Mouse Service
+	ServiceType: 
+		kernel mode driver
+	creator:
+		-
+21 Oct 11, 2026 @ 21:21:30.968 -> 
+	ImagePath:
+		%SystemRoot%\System32\VBoxService.exe
+	ServiceName:
+		VirtualBox Guest Additions Service
+	ServiceType: 
+		user mode service
+	creator:
+		-
+22 Oct 11, 2026 @ 21:21:31.201 ->
+	ImagePath:
+		\SystemRoot\System32\drivers\VBoxSF.sys
+	ServiceName:
+		VirtualBox Shared Folders
+	ServiceType: 
+		kernel mode driver
+	creator:
+		-
+23 Oct 15, 2026 @ 21:09:38.767 -> (2 docs same exact time same content)
+	ImagePath:
+		"C:\Program Files\Winlogbeat\winlogbeat.exe" --environment=windows_service -c "C:\Program Files\Winlogbeat\winlogbeat.yml" --path.home "C:\Program Files\Winlogbeat" --path.data "C:\Program Files\Winlogbeat-Data\Winlogbeat" --path.logs "C:\Program Files\Winlogbeat-Data\Winlogbeat\logs" -E keystore.path="C:\Program Files\Winlogbeat\data\Winlogbeat.keystore" -E logging.files.redirect_stderr=true
+	ServiceName:
+		winlogbeat
+	ServiceType: 
+		user mode service
+	creator:
+		Aministrator
+24 Oct 15, 2026 @ 21:09:45.843 -> (2 docs same exact time same content)
+	ImagePath:
+		"C:\Program Files\Winlogbeat\winlogbeat.exe" --environment=windows_service -c "C:\Program Files\Winlogbeat\winlogbeat.yml" --path.home "C:\Program Files\Winlogbeat" --path.data "C:\Program Files\Winlogbeat-Data\Winlogbeat" --path.logs "C:\Program Files\Winlogbeat-Data\Winlogbeat\logs" -E keystore.path="C:\Program Files\Winlogbeat\data\Winlogbeat.keystore" -E logging.files.redirect_stderr=true
+	ServiceName:
+		winlogbeat
+	ServiceType: 
+		user mode service
+	creator:
+		Aministrator
+25 Oct 15, 2026 @ 21:10:22.454  -> (2 docs same exact time same content)
+	ImagePath:
+		"C:\Program Files\Winlogbeat\winlogbeat.exe" --environment=windows_service -c "C:\Program Files\Winlogbeat\winlogbeat.yml" --path.home "C:\Program Files\Winlogbeat" --path.data "C:\Program Files\Winlogbeat-Data\Winlogbeat" --path.logs "C:\Program Files\Winlogbeat-Data\Winlogbeat\logs" -E keystore.path="C:\Program Files\Winlogbeat\data\Winlogbeat.keystore" -E logging.files.redirect_stderr=true
+	ServiceName:
+		winlogbeat
+	ServiceType: 
+		user mode service
+	creator:
+		Aministrator
+26 Oct 15, 2026 @ 21:18:50.084 -> (2 docs same exact time same content)
+	ImagePath:
+		"C:\Program Files\Winlogbeat\winlogbeat.exe" --environment=windows_service -c "C:\Program Files\Winlogbeat\winlogbeat.yml" --path.home "C:\Program Files\Winlogbeat" --path.data "C:\Program Files\Winlogbeat-Data\Winlogbeat" --path.logs "C:\Program Files\Winlogbeat-Data\Winlogbeat\logs" -E keystore.path="C:\Program Files\Winlogbeat\data\Winlogbeat.keystore" -E logging.files.redirect_stderr=true
+	ServiceName:
+		winlogbeat
+	ServiceType: 
+		user mode service
+	creator:
+		Aministrator
+27 Oct 15, 2026 @ 21:19:02.661 -> (2 docs same exact time same content)
+	ImagePath:
+		"C:\Program Files\Winlogbeat\winlogbeat.exe" --environment=windows_service -c "C:\Program Files\Winlogbeat\winlogbeat.yml" --path.home "C:\Program Files\Winlogbeat" --path.data "C:\Program Files\Winlogbeat-Data\Winlogbeat" --path.logs "C:\Program Files\Winlogbeat-Data\Winlogbeat\logs" -E keystore.path="C:\Program Files\Winlogbeat\data\Winlogbeat.keystore" -E logging.files.redirect_stderr=true
+	ServiceName:
+		winlogbeat
+	ServiceType: 
+		user mode service
+	creator:
+		Aministrator
+28 Oct 15, 2026 @ 21:20:52.369 -> (2 docs same exact time same content)
+	ImagePath:
+		"C:\Program Files\Winlogbeat\winlogbeat.exe" --environment=windows_service -c "C:\Program Files\Winlogbeat\winlogbeat.yml" --path.home "C:\Program Files\Winlogbeat" --path.data "C:\Program Files\Winlogbeat-Data\Winlogbeat" --path.logs "C:\Program Files\Winlogbeat-Data\Winlogbeat\logs" -E keystore.path="C:\Program Files\Winlogbeat\data\Winlogbeat.keystore" -E logging.files.redirect_stderr=true
+	ServiceName:
+		winlogbeat
+	ServiceType: 
+		user mode service
+	creator:
+		Aministrator
+29 Oct 15, 2026 @ 21:32:05.356 -> (2 docs same exact time same content)
+	ImagePath:
+		"C:\Program Files\Winlogbeat\winlogbeat.exe" --environment=windows_service -c "C:\Program Files\Winlogbeat\winlogbeat.yml" --path.home "C:\Program Files\Winlogbeat" --path.data "C:\Program Files\Winlogbeat-Data\Winlogbeat" --path.logs "C:\Program Files\Winlogbeat-Data\Winlogbeat\logs" -E keystore.path="C:\Program Files\Winlogbeat\data\Winlogbeat.keystore" -E logging.files.redirect_stderr=true
+	ServiceName:
+		winlogbeat
+	ServiceType: 
+		user mode service
+	creator:
+		Aministrator
+30 Oct 16, 2026 @ 16:16:58.483 ->
+	ImagePath:
+		"C:\Program Files\Winlogbeat\winlogbeat.exe" --environment=windows_service -c "C:\Program Files\Winlogbeat\winlogbeat.yml" --path.home "C:\Program Files\Winlogbeat" --path.data "C:\Program Files\Winlogbeat-Data\Winlogbeat" --path.logs "C:\Program Files\Winlogbeat-Data\Winlogbeat\logs" -E keystore.path="C:\Program Files\Winlogbeat\data\Winlogbeat.keystore" -E logging.files.redirect_stderr=true	ServiceName:
+		winlogbeat
+	ServiceType:
+		user mode service
+	creator:
+		-
+
+31 Oct 20, 2026 @ 13:02:45.403 -> (2 docs same exact time same content)
+	ImagePath:
+		C:\ProgramData\Microsoft\Windows Defender\Definition Updates\Default\MpKsl6c80af77.sys
+	ServiceName:
+		MpKsl6c80af77
+	ServiceType:
+		kernel mode driver
+	creator:
+		SYSTEM
+32 Oct 21, 2026 @ 16:43:12.506 ->
+	ImagePath:
+		C:\ProgramData\Microsoft\Windows Defender\Definition Updates\Default\MpKsle45b70b9.sys
+	ServiceName:
+		MpKsle45b70b9
+	ServiceType:
+		Kernel mode driver
+	creator:
+		SYSTEM
+33 Oct 21, 2026 @ 17:05:19.541 ->
+	ImagePath:
+		C:\Windows\System32\notepad.exe start= demand
+	ServiceName:
+		TestSvc
+	ServiceType:
+		user mode service
+	creator:
+		Aministrator
+34 Nov 16, 2026 @ 16:41:08.445 ->
+	ImagePath:
+		C:\ProgramData\Microsoft\Windows Defender\Definition Updates\Default\MpKsl318b76f5.sys
+	ServiceName:
+		MpKsl318b76f5
+	ServiceType:
+		kernel mode driver
+	creator:
+		SYSTEM
+
+
+Baseline analysis:
+Where legitimate services programs live?
+ System and driver directories:	
+	- C:\Windows\System32\...
+	- %SystemRoot%\System32\svchost.exe
+	- %SystemRoot%\System32\VBoxService.exe
+	- \SystemRoot\System32\drivers\ or system32\DRIVERS\ (E1G6032E.SYS, VBOXGuest.Sys,VBoxWddm.sys,VboxMouse.sys,VBoxSF.sys)
+	- C:\Windows\Sysmon64.exe / C:\Windows\SysmonDrv.sys
+ Program files and defender updates:
+	- C:\Program Files
+	 (x86)\Microsoft\Edge\Application\...\elevation_service.exe
+	- C:\Program Files\Winlogbeat\winlogbeat.exe
+	- C:\ProgramData\Microsoft\Windows Defender\Definition Updates\Default\MpKsl*.sys
+
+who installs them?
+	User mode services: almost all run under LocalSystem, ex.g:-
+		-MicorsoftEdgeElevationService
+		-svchost.exe -k print
+		-Sysmon64
+		-VBoxService.exe
+		-winlogbeat
+		-TestSvc
+	Kernel mode drivers:
+		doesn't show Account Name because kernel drivers load in kernel space rather than under a user/service account context
+
+How does a normal ImagePath look compared with a suspicious one?
+	Normal: point to a known binary or .sys driver in System32/drivers, Program Files or Defender's Definition Updates folder
+		when using flags they're standard config flags like:
+			- svchost.exe -k print
+			- winlogbeat.exe --environment=windows_service
+	Suspicious: we need to look at public paths and folders just like Create task -> C:\Users\Public\..., AppData\Local\Temp\..., Downloads, Desktop, etc...
+	also non defender parts of Program Data folder, scripts form interpreters: cmd, powershell, wscripts, cscripts.exe, mshta.exe.
+	service executions under SYSTEM with unsigned or anomalous binary paths
+	check on rare service names
+	
+			
+in words:
+Baseline tells us the following:
+	Defender drivers live in ProgramData. Five different Mpksl*.sys drivers were installed under C:\ProgramData\Microsoft\Windows Defender\...
+	for services rules ProgramData need be narrowly tuned precisely to except defender path because otherwise it will be a false positive generator.
+	Legitimate paths come in several forms: \SystemRoot\..., %SystemRoot%\..., system32\DRIVERS\..., and most important C:\Windows\..
+			a rule that checks C:\Windows would flag real drivers
+	winlogbeat was installed 8 times on October 15, we know that we had complications while installing it, but in other cases multiple installs deserve a second look
+
+
+next up testing....
+
+we created these services: 
+sc create CleanSvc binPath= "C:\Windows\System32\notepad.exe" start= demand
+sc create PublicSvc binPath= "C:\Users\Public\svc.exe" start= auto
+sc create CmdSvc binPath= "cmd.exe /c echo test > C:\Users\Public\out.txt" start= auto
+sc create DataSvc binPath= "C:\ProgramData\Vendor\svc.exe" start= auto
+sc create AgentSvc binPath= "C:\Program Files\Vendor\agent.exe" start= auto
+
+7045:	
+	CleanSvc:	
+		timestamp: Nov 25, 2026 @ 10:44:44.064
+		ServiceName:CleanSvc
+		creator:Administrator
+		ImagePath:C:\Windows\System32\notepad.exe
+		AccountName:LocalSystem
+	PublicSvc:
+		timestamp: Nov 25, 2026 @ 10:45:19.947
+		ServiceName:PublicSvc
+		creator:Administrator
+		ImagePath:C:\Users\Public\svc.exe
+		AccountName:LocalSystem
+	CmdSvc:
+		timestamp: Nov 25, 2026 @ 10:46:04.129
+		ServiceName:CmdSvc
+		creator:Administrator
+		ImagePath:cmd.exe /c echo test > C:\Users\Public\out.ext
+		AccountName:LocalSystem
+	DataSvc:
+		timestamp: Nov 25, 2026 @ 10:46:24.370
+		ServiceName: DataSvc
+		creator: Administrator
+		ImagePath:C:\ProgramData\Vendor\svc.exe
+		AccountName:LocalSystem
+	AgentSvc:
+		timestamp:Nov 25, 2026 @ 10:46:56.351
+		ServiceName:AgentSvc
+		creator:Administrator
+		ImagePath:C:\Program Files\Vendor\agent.exe
+		AccountName:LocalSystem
+4697:
+	CleanSvc:
+		timestamp:Nov 25, 2026 @ 10:44:44.066
+		ServiceName:CleanSvc
+		ServiceFileName:C:\Windows\System32\notepad.exe
+		SubjectUserName:Administrator
+		SubjectLogonid:0xbebfa
+	PublicSvc:
+		timestamp:Nov 25, 2026 @ 10:45:19.948
+		ServiceName:PublicSvc
+		ServiceFileName:C:\Users\Public\svc.exe
+		SubjectUserName:Administrator
+		SubjectLogonid:0xbebfa
+	CmdSvc:
+		timestamp:Nov 25, 2026 @ 10:46:04.129
+		ServiceName:CmdSvc
+		ServiceFileName:cmd.exe /c echo test > C:\Users\Public\out.ext
+		SubjectUserName:Administrator
+		SubjectLogonid:0xbebfa
+	DataSvc:
+		timestamp:Nov 25, 2026 @ 10:46:24.375
+		ServiceName:DataSvc
+		ServiceFileName:C:\ProgramData\Vendor\svc.exe
+		SubjectUserName:Administrator
+		SubjectLogonid:0xbebfa
+	AgentSvc:
+		timestamp:Nov 25, 2026 @ 10:46:56.353
+		ServiceName:AgentSvc
+		ServiceFileName:C:\Program Files\Vendor\agent.exe
+		SubjectUserName:Administrator
+		SubjectLogonid:0xbebfa
+	
+1:
+	CleanSvc:
+		timestamp:Nov 25, 2026 @ 10:44:44.048
+		User:ADLAB\Administrator
+		LogonId:0xbebfa
+		Commandline:sc  create CleanSvc binPath= "C:\Windows\System32\notepad.exe" start=demand
+	PublicSvc:
+		timestamp:Nov 25, 2026 @ 10:45:19.932
+		User:ADLAB\Administrator
+		LogonId:0xbebfa
+		Commandline:sc  create PublicSvc binPath= "C:\Users\Public\svc.exe" start=auto
+	CmdSvc:
+		timestamp:Nov 25, 2026 @ 10:46:04.124
+		User:ADLAB\Administrator
+		LogonId:0xbebfa
+		Commandline:sc  create CmdSvc binPath= "cmd.exe /c echo test > C:\Users\Public\out.ext" start=auto
+	DataSvc:
+		timestamp:Nov 25, 2026 @ 10:46:24.364
+		User:ADLAB\Administrator
+		LogonId:0xbebfa
+		Commandline:sc  create DataSvc binPath= "C:\ProgramData\Vendor\svc.exe" start=auto
+	AgentSvc:
+		timestamp:Nov 25, 2026 @ 10:46:56.331
+		User:ADLAB\Administrator
+		LogonId:0xbebfa
+		Commandline:sc  create AgentSvc binPath= "C:\Program Files\Vendor\agent.exe" start=auto
+13: 2 per service
+	CleanSvc0:
+		TimeStamp:Nov 25, 2026 @ 10:44:44.065
+		TargetObject:HKLM\System\CurrentControlSet\Services\CleanSvc\Start
+		Details:DWORD (0x00000003)
+		Image:C:\Windows\system32\services.exe
+		User:NT AUTHORITY\SYSTEM
+
+	CleanSvc1:
+		TimeStamp:Nov 25, 2026 @ 10:44:44.065
+		TargetObject:HKLM\System\CurrentControlSet\Services\CleanSvc\ImagePath
+		Details:C:\Windows\System32\notepad.exe
+		Image:C:\Windows\system32\services.exe
+		User:NT AUTHORITY\SYSTEM
+	PublicSvc0:
+		TimeStamp:Nov 25, 2026 @ 10:45:19.948
+		TargetObject:HKLM\System\CurrentControlSet\Services\PublicSvc\Start
+		Details:DWORD (0x00000002)
+		Image:C:\Windows\system32\services.exe
+		User:NT AUTHORITY\SYSTEM
+
+	PublicSvc1:
+		TimeStamp:Nov 25, 2026 @ 10:45:19.950
+		TargetObject:HKLM\System\CurrentControlSet\Services\PublicSvc\ImagePath
+		Details:C:\Users\Public\svc.exe
+		Image:C:\Windows\system32\services.exe
+		User:NT AUTHORITY\SYSTEM
+	CmdSvc0:
+		TimeStamp:Nov 25, 2026 @ 10:46:04.129
+		TargetObject:HKLM\System\CurrentControlSet\Services\CmdSvc\Start
+		Details:DWORD (0x00000002)
+		Image:C:\Windows\system32\services.exe
+		User:NT AUTHORITY\SYSTEM
+
+	CmdSvc1:
+		TimeStamp:Nov 25, 2026 @ 10:46:04.129
+		TargetObject:HKLM\System\CurrentControlSet\Services\CmdSvc\ImagePath
+		Details:cmd.exe /c echo test > C:\Users\Public\out.ext
+		Image:C:\Windows\system32\services.exe
+		User:NT AUTHORITY\SYSTEM
+	DataSvc0:
+		TimeStamp:Nov 25, 2026 @ 10:46:24.375
+		TargetObject:HKLM\System\CurrentControlSet\Services\DataSvc\Start
+		Details:DWORD (0x00000002)
+		Image:C:\Windows\system32\services.exe
+		User:NT AUTHORITY\SYSTEM
+
+	DataSvc1:
+		TimeStamp:Nov 25, 2026 @ 10:46:24.375
+		TargetObject:HKLM\System\CurrentControlSet\Services\DataSvc\ImagePath
+		Details:C:\ProgramData\Vendor\svc.exe
+		Image:C:\Windows\system32\services.exe
+		User:NT AUTHORITY\SYSTEM
+	AgentSvc0:
+		TimeStamp:Nov 25, 2026 @ 10:46:56.353
+		TargetObject:HKLM\System\CurrentControlSet\Services\AgentSvc\Start
+		Details:DWORD (0x00000002)
+		Image:C:\Windows\system32\services.exe
+		User:NT AUTHORITY\SYSTEM
+	AgentSvc1:
+		TimeStamp:Nov 25, 2026 @ 10:46:56.353
+		TargetObject:HKLM\System\CurrentControlSet\Services\AgentSvc\ImagePath
+		Details:C:\Program Files\Vendor\agent.exe
+		Image:C:\Windows\system32\services.exe
+		User:NT AUTHORITY\SYSTEM
+	
+event.code : 4624 and winlog.event_data.TargetLogonId : "0xbebfa"
+	logonType: 11
+	timestamp: Nov 25, 2026 @ 10:44:16.586
+event.code : 1 and winlog.event_data.LogonId : 0xbebfa
+	commandline & timestamp:
+		0- "C:\Windows\system32\cmd.exe" || Nov 25, 2026 @ 10:44:16.760
+		1- sc  create CleanSvc binPath= "C:\Windows\System32\notepad.exe" start=demand || Nov 25, 2026 @ 10:44:44.048
+		2- sc  create PublicSvc binPath= "C:\Users\Public\svc.exe" start=auto || Nov 25, 2026 @ 10:45:19.932
+		3- sc  create CmdSvc binPath= "cmd.exe /c echo test > C:\Users\Public\out.ext" start=auto || Nov 25, 2026 @ 10:46:04.124
+		4- sc  create DataSvc binPath= "C:\ProgramData\Vendor\svc.exe" start=auto || Nov 25, 2026 @ 10:46:24.364
+		5- sc  create AgentSvc binPath= "C:\Program Files\Vendor\agent.exe" start=auto || Nov 25, 2026 @ 10:46:56.331
+
+
+
+ProcessGuid: {7483cbaa-83c0-6b06-9900-000000001f00} was started by :
+		Timestamp: Nov 25, 2026 @ 10:44:44.048
+		User: ADLAB\Administrator
+		LogonGuid: {7483cbaa-83c0-6b06-faeb-0b0000000000}
+		Commandline: "C:\Windows\system32\cmd.exe" 
+		ParentCommandline: "C:\Windows\system32\cmd.exe" 
+		
+
+session overview & Pivoting:
+	session started at 10:44:16.760 when Administrator opened the cmd.exe
+	then at 10:44:44.048 the Admin created CleanSvc service
+	then at 10:45:19.932 created PublicSvc
+	then at 10:46:04:124 created CmdSvc
+	then at 10:46:24:364 created DataSvc
+	then at 10:46:56.331 created AgentSvc
+logontype 11 means a log in happened via cached domain.
+
+
+Normal Baseline Paths:
+	Verified system and driver locations:
+		-C:\Windows\System32\...
+		-%SystemRoot%\system32\...
+		-\SystemRoot\System32\drivers\...
+		-system32\DRIVERS\...
+		-C:\Windows\Sysmon64.exe
+		-C:\Windows\SysmonDrv.sys
+	Microsoft Edge elevation service under:
+		-C:\Program Files (x86)\Microsoft\Edge\Application\...
+	Winlogbeat:
+		-C:\Program Files\Winlogbeat\winlogbeat.exe
+	Defender definition drivers:
+		-C:\ProgramData\Microsoft\Windows Defender\Definition Updates\...
+Suspicious:
+	as always User-Writable paths are where we give second looks:
+		-C:\Users\Public\....
+		-AppData\Local\Temp\...
+		-Downloads, Desktop.
+	Non-Defender folders under ProgramData:
+		-C:\ProgramData\Vendor\svc.exe
+	Interpreters:
+		-Cmd.exe /c ...
+		-PowerShell.exe
+		-Wscript.exe
+		-cscript.exe
+		-mshta.exe
+	unverified Program Files paths:
+		-C:\Program Files\Vendors\agent.exe
+	non-service binaries in System32:
+		-notepad.exe
+
+I choose to use hybrid approach regarding allowing and denying, because each has it's weaknesses:
+Deny-list weakness: if we only list for example specific public paths, an attacker can drop a service into a path we didn't even think of to evade the deny list
+Allow list says flag every service creation/modification unless it matches my verified trusted folder, so anything outside this trusted list is flagged, but it's a bit harsh and may produce noisy false positives because every new service gets triggered until we add it to our allow list which is even more work.
+
+
+
+
+regarding Windows Defender Drivers, I see that we include their paths in allow list.
+	kernel drivers were created under: C:\ProgramData\Microsoft\Windows Defender\Definition Updates\Default\...
+	so definition updates path will be in our allow list
+	
+
+Query v1:
+	(
+	winlog.channel: "System" and winlog.event_id:7045 and winlog.event_data.ImagePath: (*\\Users\\AppData\\* or *\\Users\\Public\\* or *\\Downloads\\* or *\\Desktop\\* or *\\ProgramData\\Vendor* or *\\Windows\\Temp\\* or *\\Local\\Temp\\* or *\\Program Files\\Vendor\\* or *\\cmd.exe* or *\\powershell.exe* or *\\rundll32.exe* or *\\mshta.exe* or *\\wscript* or *\\cscript.exe* or *\\notepad.exe* ) 
+	) 
+or 
+	(
+	winlog.channel: "Security" and winlog.event_id:4697 and winlog.event_data.ServiceFileName: (*\\Program Files\\Vendor\\* or *\\ProgramData\\Vendor\\* or *\\Users\\Public\\* or *\\Downloads\\* or *\\Desktop\\* or *\\Users\\AppData\\* or *\\notepad.exe* or *\\cmd.exe* or *\\powershell.exe* or *\\rundll32.exe* or *\\mshta.exe* or *\\wscript* or *\\cscript.exe* )
+	)
+or
+	(
+	winlog.channel: "Microsoft-Windows-Sysmon/Operational" and winlog.event_id: 1 and winlog.event_data.Image:*sc.exe and winlog.event_data.CommandLine:(*create* or *Create* or *CREATE*)
+ and (winlog.event_data.CommandLine: ( *powershell* or *PowerShell* or *pwsh* or *cmd.exe* or *wscript* or *cscript* or *mshta*) or winlog.event_data.CommandLine:(*WindowStyle*idden* or *windowstyle*idden* or *-enc* or *-EncodedCommand*))
+	)
+or
+(
+  winlog.channel: "Microsoft-Windows-Sysmon/Operational" and
+  winlog.event_id: 13 and
+  winlog.event_data.TargetObject: (
+    *\\Services\\*\\ImagePath or
+    *\\Services\\*\\Parameters\\ServiceDll
+  ) and
+  (
+    winlog.event_data.Details: (
+      *\\notepad.exe* or
+      *\\cmd.exe* or
+      *\\powershell.exe* or
+      *\\pwsh.exe* or
+      *\\wscript.exe* or
+      *\\cscript.exe* or
+      *\\mshta.exe* or
+      *\\rundll32.exe* or
+      *\\regsvr32.exe*
+    ) or
+    not winlog.event_data.Details: (
+      *\\svchost.exe* or
+      *\\VBoxService.exe* or
+      *\\Sysmon64.exe or
+      *\\SysmonDrv.sys or
+      *\\DRIVERS\\* or
+      *\\drivers\\* or
+      *System32\\* or
+      *system32\\* or
+      *\\Edge\\* or *\\drivers\\* or *\\DRIVERS\\* or *winlogbeat.exe* or *Winlogbeat.exe* or
+      *\\Winlogbeat\\* or *winlogbeat*
+      *\\Windows Defender\\* or *\\MpKsl* or *\\windows defender\\* or *\\mpksl*
+    )
+  )
+)
+reminder:
+sc create CleanSvc binPath= "C:\Windows\System32\notepad.exe" start= demand
+sc create PublicSvc binPath= "C:\Users\Public\svc.exe" start= auto
+sc create CmdSvc binPath= "cmd.exe /c echo test > C:\Users\Public\out.ext" start= auto
+sc create DataSvc binPath= "C:\ProgramData\Vendor\svc.exe" start= auto
+sc create AgentSvc binPath= "C:\Program Files\Vendor\agent.exe" start= auto
+
+after reviewing what we ran & building the query, let's answer the following:
+CleanSvc:
+	should it fire?
+		yes, why? because as we see it contains sc execution & create fires sysmon1 & contains system32 binary in it's Imagepath fires (7045)
+	did it? YES
+PublicSvc:
+	should it fire?
+		yes, why? contains sc execution & create fires sysmon1 & contains in it's path a writable path which would fire on both 7045 and 4697
+	did it? YES
+CmdSvc:
+	should it fire?
+		yes, why? contains sc execution & create & interpreter & writable path which fires almost all of the events in query
+	did it? yes
+DataSvc:
+	should it fire?
+		yes, why? contains sc execution & create & a path that was exclusively mentioned in query.
+	did it? yes
+AgentSvc:
+	should it fire? yes, why? contains sc execution & create & a path that was exclusively mentioned in query
+	did it? yes
+
+Defender Drivers:
+	should it fire? no, it's excluded as shown in sysmon13
+	did it? no
+Winlogbeat:
+	should it fire? no, it's excluded as shown in Sysmon13
+	did it? no
+Vbox and Sysmon:
+	should it fire? no, it's excluded as shown in Sysmon13
+	did it? no 
+
+v2 query:
+
+  (
+	winlog.channel: "System" and winlog.event_id:7045 and winlog.event_data.ImagePath: (*\\Users\\*\\AppData\\* or *\\Users\\Public\\* or *\\Downloads\\* or *\\Desktop\\* or *\\ProgramData\\* or *\\Windows\\Temp\\* or *\\Local\\Temp\\* or *cmd.exe* or *powershell.exe* or *rundll32.exe* or *mshta.exe* or *wscript* or *cscript.exe* ) and not winlog.event_data.ImagePath: (C\:\\ProgramData\\Microsoft\\Windows*Defender\\* or C\:\\ProgramData\\Microsoft\\windows*defender\\*)
+)
+or
+(
+	winlog.channel: "Security" and winlog.event_id:4697 and winlog.event_data.ServiceFileName: (*\\ProgramData\\* or *\\Users\\Public\\* or *\\Downloads\\* or *\\Desktop\\* or *\\Users\\*\\AppData\\* or *cmd.exe* or *powershell.exe* or *rundll32.exe* or *mshta.exe* or *wscript* or *cscript.exe* or *\\Windows\\Temp\\* or *\\Local\\Temp\\*) and not winlog.event_data.ServiceFileName: (C\:\\ProgramData\\Microsoft\\Windows*Defender\\* or C\:\\ProgramData\\Microsoft\\windows*defender\\*)
+)
+or
+(
+	winlog.channel: "Microsoft-Windows-Sysmon/Operational" and winlog.event_id: 1 and winlog.event_data.Image:*\\sc.exe and winlog.event_data.CommandLine:(*create* or *Create* or *CREATE*)
+ and (winlog.event_data.CommandLine: ( *powershell* or *PowerShell* or *pwsh* or *cmd.exe* or *wscript* or *cscript* or *mshta*) or winlog.event_data.CommandLine:(*WindowStyle*idden* or *windowstyle*idden* or *-enc* or *-EncodedCommand*))
+)
+or
+(
+  winlog.channel: "Microsoft-Windows-Sysmon/Operational" and
+  winlog.event_id: 13 and
+  winlog.event_data.TargetObject: (
+    *\\Services\\*\\ImagePath or
+    *\\Services\\*\\Parameters\\ServiceDll
+  ) and
+  (
+    winlog.event_data.Details: (
+      *\\cmd.exe* or
+      *\\powershell.exe* or
+      *\\pwsh.exe* or
+      *\\wscript.exe* or
+      *\\cscript.exe* or
+      *\\mshta.exe* or
+      *\\rundll32.exe* or
+      *\\regsvr32.exe*
+    ) or
+   not winlog.event_data.Details: (
+  C\:\\Windows\\System32\\* or C\:\\Windows\\system32\\*
+  or C\:\\Windows\\Sysmon64.exe* or C\:\\Windows\\SysmonDrv.sys*
+  or \\SystemRoot\\System32\\* or \\SystemRoot\\system32\\*
+  or %SystemRoot%\\* or system32\\DRIVERS\\* or system32\\drivers\\*
+  or \"C\:\\Program*Files*\\Microsoft\\Edge\\Application\\*
+  or \"C\:\\Program*Files\\Winlogbeat\\*
+  or C\:\\ProgramData\\Microsoft\\Windows*Defender\\*
+    )
+  )
+)
+
+another test:
+sc create BreakA binPath= "C:\ProgramData\Updater\svc.exe" start= auto
+sc create BreakB binPath= "C:\Users\Public\System32\svc.exe" start= auto
+
+will BreakA fire?
+	Yes, because in sysmon 13 we excluded only defender from Program path
+	also fired the 4697 a service was installed, for same reason program data path is denied except the defender parts
+	same goes to 7045
+	it didn't for Sysmon 1 because it doesn't contain interpreter injection in it's commandline nor flags, and in sysmon1 rule all conditions must be true to fire (AND relation)
+Did it?
+	Yes it fired on Sysmon13,7045,4697 and as expected it didn't on sysmon1
+Will BreakB fire?
+	Yes it fires on 4697 and 7045 and Sysmon13 because it's path is a public writable path, which is in our deny list and it's not in the allow list of Sysmon 13.
+	it didn't fire in Sysmon 1 because it doesn't pass all their And relation check points.
+
+
+now after running the query across 60 days (same period of baseline sample) we see that we have: 24 alerts:
+6 false positives:
+Oct 20, 2026 @ 13:02:45.412 : Fired by Sysmon 13:   
+	Details: \??\C:\ProgramData\Microsoft\Windows Defender\Definition Updates\Default\MpKsl6c80af77.sys
+	TargetObject: HKLM\System\CurrentControlSet\Services\MpKsl6c80af77\ImagePath
+
+Oct 20, 2026 @ 13:02:45.412: Fired by Sysmon 13:
+	Details: \??\C:\ProgramData\Microsoft\Windows Defender\Definition Updates\Default\MpKsl6c80af77.sys
+	TargetObject: HKLM\System\CurrentControlSet\Services\MpKsl6c80af77\ImagePath
+
+Oct 21, 2026 @ 16:43:12.517: Fired By Sysmon 13:
+	Details: \??\C:\ProgramData\Microsoft\Windows Defender\Definition Updates\Default\MpKsle45b70b9.sys
+	TargetObject:HKLM\System\CurrentControlSet\Services\MpKsle45b70b9\ImagePath
+Oct 21, 2026 @ 17:00:42.982 : Fired by Sysmon 13:
+	Details: %%SystemRoot%%\System32\VBoxService.exe
+	TargetObject: HKLM\System\CurrentControlSet\Services\VBoxService\ImagePath
+Nov 16, 2026 @ 16:41:08.455: Fired by Sysmon 13:
+	Details: \??\C:\ProgramData\Microsoft\Windows Defender\Definition Updates\Default\MpKsl318b76f5.sys
+	TargetObject: HKLM\System\CurrentControlSet\Services\MpKsl318b76f5\ImagePath 
+
+rest of alerts are regarding the services we created, all services fired multiple branches so created multiple alerts for same service.
+AgentSvc only fired on Sysmon 13 because it's not in the allow list
+
+false negative:
+CleanSvc
+
+Limitations:
+Duplicate events.
+Blank creator on about ten baseline events, so you can't rely on winlog.user.name.
+4697 only exists since Oct 21.
+The allow-list needs maintenance.
+Case sensitivity, and quoted versus unquoted ImagePath.
+The Sysmon 1 branch only sees sc.exe.
+Saved search, not a live alert.
+
+
+
+

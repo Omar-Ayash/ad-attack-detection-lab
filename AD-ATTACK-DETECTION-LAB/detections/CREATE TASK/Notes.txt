@@ -1,0 +1,196 @@
+An Event is a fact: who did what, where and when.
+Normal and abnormal are relative, the same event is fine on one machine by one account, at one time, and suspicious in another.
+one event is weak evidence. A chain of linked events is strong evidence.
+
+Vacab and definitions: 
+- Event ID: A unique numerical identifier assigned by a system or app to specify the exact type of event that occurred within a log
+- Channel: A designated log stream or category(Security, System, App) used to group and collect related events
+- Field: specific attribute or data point within a log entry, such as a username, source IP, timestamp.
+- Baseline: A documented record of normal, expected behavior or activity patterns used as a reference point to detect anomalies.
+- True Positive: An alert or detection that correctly identifies as genuine threat or malicious activity.
+- False Positive: An alert that incorrectly classifies harmless or normal activity as a security threat.
+- False negative: An actual security threat or attack that goes undetected by monitoring tools and triggers no alerts.
+- Benign True positive: A real, accurately detected event that is functionally harmless and poses no actual risk to the organization.
+- Pivot: the act of using a discovered indicator or data point to investigate related artifacts, systems or logs during an analysis.
+- Process Tree: A hierarchal representation showing the relationship between a parent process and the child processes it spawned.
+- Detection Rule: A defined logic statement or set of criteria used by security systems to identify specific patterns of suspicious behavior
+
+
+3 Kinds of evidence(a way to classify any event):
+	Before analyzing an event, decide which kind it is:
+		- Identity: Who logged on, or got a ticket(4624,4625,4768,4769,4776)
+		- Execution: What ran (Sysmon 1, 4688,4104)
+		- Change: something was created or modified(4698,7045,4720,5136,5137)
+	Most attacks leave one of each. Persistence leaves a change, credential theft leaves identity events and commands they run leave execution events.
+
+
+Investigation Algorithm:
+1- Identify the event and decide which six or so fields matter
+2- Answer the eight questions: who, what, where, from where, how, when, did it work, is it normal.
+3- Check the baseline: How often does this happen, and who causes it?
+4- Pivot. Link it to other events by LogonId, ProcessGuid or Ip + time
+5- Conclude: benign, suspicious or malicious, with your confidence and what evidence would change your mind.
+6- Document with screenshot and the key fields
+
+detection algorithm:
+1- Look at normal activity first (the baseline)
+2- Find what differs about the attack, not about your test account.
+3- Add one condition at a time, and write why
+4- Test both ways: did it catch the attack, and how many normal events did it flag?
+5- Tune, record numbers
+6- Write limits: what detection would still miss.
+
+
+How to think while looking at a log or reading multiple alerted logs?
+	An investigation is a series of questions, not scrolling, open an event and ask these in order:
+		- Who did it (meaning which account did the action)  where to look (in log)? SubjectUserName , TargetUserName, User.
+		- What Happened? where to look (in log)? event.Code, TaskName, ServiceName, CommandLine, ObjectDN
+		- Where(meaning which machine used)? where to look (in log) ? Winlog.computer_name 
+		- From Where? meaning the source? where to look (in log)? IpAddress, ParentImage, ParentCommandLine
+		- How (meaning The program and its arguments)? where to look(in log)? Image, CommandLine
+		- When? (in log)look at @Timestamp
+		- Did it work(outcome of action)? where to look (in log) event.outcome, Status 
+		- is it normal? an event is never suspicious on its own, its suspicious because of who,where and when compared with normal.
+
+
+Each event has about 60 fields, ignore most of them, you can skip anything starting with agent., ecs. , winlog.provider_guid, record_id, opcode and version. per event, you need roughly six fields, for example:
+ - event 4698: SubjectUserName, TaskName, TaskContent(command and Arguments inside it), computer_name
+	- event 7045: ServiceName, ImagePath, AccountName, winlog.user.name
+	- Sysmon 1: Image, CommandLine, ParentImage, ParentCommandLine, User
+	- event 4769: ServiceName, TargetUserName, TicketEncryptionType, IpAddress
+	- event 5136: ObjectDN, AttributeLDAPDisplayName, AttributeValue, SubjectUserName
+
+Pivoting Skill:
+ linking events through a shared value, These are the useful links:
+	- LOGONID: it identifies one login session, it appears in many events(SubjectLogOnID, TargetLogOnId and LogonId in Sysmon)
+	- ProcessGuid/ProcessId: it ties a process to its children and its network and registry activity.
+	- IP address and time: "what else happened from this source in these five minutes?"
+
+KQL basics:
+	- field: value and,or,not. Example: event.code: 4698 and not winlog.event_data.SubjectUserName: *$
+	- * is a wildcard. Machine accounts end in $, so *$ finds them. wildcards don't work inside quotes
+	- Backslashes need escaping: \\Microsoft\\Windows\\*
+	- Capitalisation matters in most of these fields.
+	- Group conditions with parentheses: event.code: {4624 or 4625}
+
+Habits the save time:\
+ 1- Set time range first; empty results are usually the wrong range
+ 2- Add columns, Hover over a field in the left sidebar and click "+". your results become a table of the six fields you need, instead of a wall of text
+ 3- Click a value to filter. In an expanded event, the maginifier icons add or exclude that value from search.
+ 4- Exclude noise one rule at a time, for example: and not winlog.event_data.Image: *MpCmdRun.exe. Each exclusion must have a reason you can write in one sentence.
+ 5- Click a field in the sidebar to see its top values. That's your quick baseline. It samples around 500 events, so use "Visualize" for exact counts.
+ 6- Save useful searches with clear name. They become your detections
+
+timing mislead: 
+	raw events carry UTC, the text inside the events shows the VM's local time(Pacific, UTC-7) and Kibana shows your laptop's time zone (UAE,UTC+4). Always compare with @timestamp, or you'll misread the order of events.
+
+
+Thinking about detections:
+ 1- Baseline first. Ask how often this event happens normally, who causes it?
+ 2- Find the property that differs. It's something about the event, such as the folder, the account type, the parent process or the rarity.
+ 3- Add conditions one at a time. After each one, check what it removed, A detection that catches everything is useless, and one that catches only your test is useless too.
+ 4- Count both ways: did it catch the attack(missed detections are the dangerous failure), how many normal events did it flag (false positives)?
+ 5- Write a reason for each condition; "Excludes \Microsoft\Windows\ tasks because the baseline showed they are created by Windows itself" 
+
+
+Documentation: 
+For each technique, Keep a one-Page note with these headings: Hypothesis/What I did and when/ Evidence(screenshot plus key fields), Results against the hypothesis, Baseline, Detection Query and reasoning, tests and false positives, Tuning, Limitations, take screenshots while you work, because they're hard to recreate, this becomes your final report and repo.
+
+ 
+
+Self-test (answer from memory, with the notebook closed)
+1- Why can’t you call an event malicious just from its event ID?
+an event id alone can't be malicious by it self, it should play a role in a certain context, for example: we have an event id for multiple failed log-ins, these events by themselves don't necessarily play a malicious role, but looking at timestamp finding it happened out of peak hours usage of systems, then looking at the location of them seeing they came form multiple workstations at the same time, then in this context this is malicious  
+
+
+2- What’s the difference between a false positive and a false negative, and which is more dangerous?
+false positive, a normal activity/action that triggered an alert and got classified as potential security threat, it matters because too many false positives may cause alert fatigue where analysis start ignoring alerts which may contain false negatives.
+false negative, most dangerous one, malicious action/activity that passed the alerting system and got classified as normal activity. 
+
+
+3- Which fields identify a process and its parent?
+The process: Image, commandline, ProcessGuid, ProcessId
+The Parent: ParentImage, ParentCommandline, ParentProcessGuid, ParentProcessId
+
+processGuid is preferred over processed because processed get reused often
+
+4- How do you link a logon to the actions that followed it?
+through Pivoting, choose logonId to identify events/evidences from one logon session (subjectLogonId, TargetLogonId)
+SubjectLogonId (4624) = who initiated/reported the logon request? (0x3e7 windows/system) 
+TargetLogonId (4624) = who actually logged in and received a new session
+
+Subject is whoever requested it, often SYSTEM
+
+When system initiates a logon for SYSTEM, both SubjectLogonId and TargetLogonId will be 0x3e7(System) usually with logon type 5 for service and Logon type 4 for Scheduled task.
+
+
+***Must add computer name to search because LogonIds are only unique per machine since its last boot
+
+5- Why should a detection never exclude your own test account?
+because excluding the test account will prevent us from verifying that the rule works and creates blind spot for attackers to exploit so;
+if an attacker hacks in to the test account he can operate undetected, so instead of excluding the account, keep the detection active and tag those alerts to a separate low-priority queue so you maintain full visibility without alert fatigue
+
+
+6- A 4698 appears. What are the first four things you check?
+event of scheduled task created
+1- Taskname (where it sits: \Microsoft\Windows\ or the root )
+2- we need to look at who did the task --> subjectUserName
+3- TaskContent:the command and Argument(what runs, from which folder, with which interpreter) + UserID and Runlevel (Which Account it run as)
+4- The trigger and the machine: a logon or startup trigger suggests persistence.
+then we pivot: SubjectLogonId + @Timestamp + Winlog.computer_name + Sysmon 1 event schtasks.exe
+
+after reviewing documents and alerts we have the following:
+2 documents regarding event 4698
+doc1 :
+taskname : \Microsoft\Windows\Defrag\ScheduledDefrag
+SubjectUserName: it's coming from the machine it self how did we know it's ending with $ : WS01$
+TaskContent: it's source is the systemroot\system32\defragsvc.dll,-800
+it's author is systemroot\system32\defragsvc.dll,801
+UserId is S-1-5-18
+Runlevel: highest privilege
+LogonType: Interactiv Token
+Command: %windir%\system32\defrag.exe
+machine: WS01.AdLab.local
+Triggers: no triggers <triggers />
+SubjectLogonId: 0x3e7 timestamp/12hour
+Doc2:
+Taskname: \TestTask
+SubjectUserName: Fadi
+Task Content: Author is ADLAB\FADI
+triggered by time trigger on 22/10/2026T23:59:00
+UserId ADLAB\FADI
+LogonType: InteractiveTOken
+RunLevel: leastprivilege
+ActionConetext=Author Exec Command: notepad.exe
+machine: WS01.AdLab.Local
+
+7- Why are 4624 and 4672 weak detections on their own?
+4624 indicates that an account logged on successfully, on it's own it means nothing, that's it accounts were created to be logged on and used!
+4672 indicates that special privileges were given to a newly logged on account, it might be normal, it need more context to be dangerous
+we need pivoting for extra context to understand more and to make a perfect decision
+
+8- What is a baseline, and how do you build one in Kibana?
+a profile of normal system, network, user behavior over specific period
+how to build it in kibana:
+i know theory i read about it on google, but i prefer not to answer it as a pretty known thing for me because it isn't and i don't think it should be something theoretical it must be applied and practiced. ofcourse it needs long time perios to be done so i get why it's a bit difficult but here's what i read for the record but i don't memorize them: 
+
+1. Define Scope and Collect Clean Data
+
+• Choose a specific target. Focus on a single behavior, such as Windows logon events (event.code: "4624"), outgoing DNS requests, or process executions on critical servers.
+• Select a representative timeframe. Analyze at least 7 to 30 days of clean historical data so you capture weekday patterns, weekend drops, and routine scheduled maintenance.
+
+2. Analyze Normal Patterns in Discover and Lens
+
+• Filter your dataset. Open Discover in Kibana and apply KQL filters to isolate the activity you want to measure (for example, event.code: "4624" and winlog.logon.type: "10" for RDP logons).
+• Visualize frequencies over time. Open Lens and create a bar or line chart using @timestamp on the horizontal axis and a Count of records on the vertical axis to see peak and off-peak hours.
+• Identify top entities. Create a Data Table or Top Values chart breaking down key fields like user.name, source.ip, or process.name to list which accounts, machines, and tools regularly perform these actions.
+
+3. Automate Baselines with Elastic Machine Learning
+
+• Create an anomaly detection job. Navigate to Machine Learning > Anomaly Detection and select a Single Metric or Population job using your security index pattern.
+• Let the model learn. Elastic automatically calculates a dynamic baseline (shown as a shaded blue band on the timeline) that accounts for daily and weekly cycles, flagging deviations with an anomaly score from 0 to 100.
+
+4. Apply the Baseline to Detection Rules
+
+• Set accurate thresholds. Use the peak values from your Lens charts to set realistic count thresholds in Kibana alert rules, preventing false positives during busy business hours.
+• Create exception lists carefully. Add verified, expected background processes or service accounts from your baseline table as rule exceptions—while avoiding broad exclusions on user or test accounts.

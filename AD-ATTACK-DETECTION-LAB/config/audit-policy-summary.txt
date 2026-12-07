@@ -1,0 +1,47 @@
+Audit policy settings used in the AD Attack Detection Lab
+(Verify against the auditpol output exported from each machine: auditpol /get /category:*)
+
+DC-Audit-Policy (Group Policy, linked to the Domain Controllers OU, applies to DC01)
+  Account Logon
+    Credential Validation: Success and Failure
+    Kerberos Authentication Service: Success and Failure
+    Kerberos Service Ticket Operations: Success and Failure
+  Account Management
+    User Account Management: Success and Failure
+    Security Group Management: Success and Failure
+  Logon/Logoff
+    Logon: Success and Failure
+    Special Logon: Success and Failure
+    Account Lockout: Success and Failure
+  DS Access
+    Directory Service Access: Success and Failure
+    Directory Service Changes: Success
+  Object Access
+    File Share: Success
+  Security Options
+    Audit: Force audit policy subcategory settings to override audit policy category settings: Enabled
+
+Default Domain Policy (linked to the domain)
+  Account lockout threshold: 5 invalid attempts
+
+Endpoint-Audit-Policy (Group Policy, linked to the Devices OU, applies to WS01)
+  Detailed Tracking
+    Process Creation: Success
+  Logon/Logoff
+    Logon: Success and Failure
+    Special Logon: Success
+  Object Access
+    Other Object Access Events: Success and Failure
+  System
+    Security System Extension: Success
+  Security Options
+    Audit: Force audit policy subcategory settings to override audit policy category settings: Enabled
+  Administrative Templates
+    Include command line in process creation events: Enabled
+    PowerShell Module Logging (module names: *): Enabled
+    PowerShell Script Block Logging: Enabled
+
+Other settings
+  Sysmon: SwiftOnSecurity configuration with an added rule for access to lsass.exe (Event 10)
+  Winlogbeat channels: Security, Microsoft-Windows-Sysmon/Operational, Microsoft-Windows-PowerShell/Operational (4103, 4104), System (7045), and on WS01 also Microsoft-Windows-Windows Defender/Operational (1116, 1117)
+  Auditing entry added on the CN=Policies container (Everyone, Success, Write all properties) so Group Policy edits produce event 5136

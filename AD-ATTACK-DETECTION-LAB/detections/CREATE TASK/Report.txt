@@ -1,0 +1,233 @@
+Which event answers which Q?
+Who created it?  4698(SubjectUserName)   Sysmon1(User)   Sysmon11(no) 
+How, with what command? 4698(no)  Sysmon1(Commandline,ParentImage)  Sysmon11(no)
+What will it run?  4698(TaskContent)  Sysmon1(/tr)   Sysomn11(no)
+Did a task file appear? 4698(no)   Sysmon1(no)   Sysmon11(yes)
+
+Combining sources is called triangulation. Each event gives a different part of the picture
+
+
+
+Task1:
+4698: 
+	Taskname: \Systemhealth
+	SubjectUserName: Administrator
+	Task content:
+		triggered by booting, task works on booting
+		disallowed if on battery not charger
+		could be terminated manually hard terminate
+		will run regardless of network existence
+		not hidden
+		priority 7
+		<Actions Context="Author"> <Exec> <Command>C:\Users\Public\check.cmd</Command> </Exec> </Actions>
+		UserId: S-1-5-18  means (SYSTEM)
+		RunLevel: leastprivilege
+		LogonId: 0x15ee39
+		System already has full power, so run level changes nothing for it, leastprivilege is the default that the schtasks command writes, it's a fingerprint of the task was created.
+		In Task Content the fields that matter are the rigger, the command and arguments, the account it runs as, the name and folder
+Sysmon 1:	
+	the command that ran the task:
+		schtasks  /create /tn "SystemHealth" /tr "C:\Users\Public\check.cmd" /sc onstart /ru SYSTEM
+	parentimage: C:\Windows\System32\cmd.exe
+Sysmon 11:
+	event data image: C:\Windows\system32\svchost.exe
+	targetfile name of file createion: C:\Windows\System32\Tasks\SystemHealth
+	processguid: {7483cbaa-6c6e-6afe-1d00-000000001b00}
+			same ProcessGuid because they come from same task scheduler service
+
+
+Task2:
+Event 4698:
+	Taskname: \WinUpdateCheck
+	SubjectUserName: Fadi
+	TaskContent:
+		Triggered by calendar trigger
+		Scheduled by day
+		if on battery it's disallowed
+		allows hard terminate
+		runs regardless of network existence
+		priority 7
+		<Exec> <Command>powershell.exe</Command> <Arguments>-NoProfile - WindowStyle Hidden -Command Get-Date</Arguments> </Exec> </Actions>
+		userid ADLAB\Fadi
+		leastprivilege
+		logonId: 0x6f916
+Sysmon 1:
+	the command that ran the task:
+		schtasks  /create /tn "WinUpdateCheck" /tr "powershell.exe -NoProfile - WindowStyle Hidden -Command Get-Date" /sc daily /st 23:30
+	parentimage: C:\Windows\System32\cmd.exe
+Event 11:
+	event data image: C:\Windows\system32\svchost.exe
+	targetfile name of file createion: C:\Windows\System32\Tasks\WinUpdateCheck
+	processguid: {7483cbaa-6c6e-6afe-1d00-000000001b00}
+			same ProcessGuid because they come from same task scheduler service
+
+
+
+Pivoting:
+for task 1:
+logonid: 0x15ee39, when connected searched in event 4624: we found the following
+a connection started at 19:45:15.723 from WS01$, the System initiated logon session: SubjectLogonid: 0x3e7 (SYSTEM/Windows) TargetlogonId: 0x15ee39
+Logon type: 11
+TargetUserName: Administrator.
+ProcessName: C:\Windows\System32\consent.exe, consent.exe is UAC, which is the window who asks for Administrative credentials to perform high privileged actions so this leads us to:
+an elevated command prompt was opened by entering admins credentials, LogonTYPE 11 means the credentials were checked against local cache, DC01 was already running at that timing so it's excluded that DC01 is off.
+
+
+for Task 2:
+doc1: started at 19:27:31.317, SubjectUserName: WS01$, Subjectlogonid: 0x3e7 SYSTEM
+Targetlogonid: 0x6f916, logon type: 11.
+TargetUsername: FADI
+ProcessName: C:\Windows\System32\svchost.exe
+doc2: started at 19:27:31.401, SubjectUserName: WS01$, Subjectlogonid: 0x3e7 SYSTEM
+Targetlogonid: 0x6f9a9, logon type: 7 means User unlocked a workstation/service after it was locked or failed, going back to task content in 4698 or Sysmon1 we find that a command was denied...maybe...
+TargetUserName: Fadi
+ProcessName:C:\Windows\System32\lsass.exe 
+
+Analysis:
+
+first task names: \Systemhealth or WinUpdateCheck
+official boring names are used by attackers so analysts skip them so that's why it need some extra look to find out if this is official windows path or a something only named like this to seem official.
+
+after looking into path we find that both are in those paths: 
+task 1 is in public\check.cmd 
+
+Normal official software install themselves in predictable directories like Program Files or System32, anything executing out of official folders, ex.g: public folders (C:\Users\Public) or temporary directories (Appdata\local\Temp) is a red flag which applies on task1.
+
+task 2 is in normal path(powershell lives in system32) but it's commandline contains a window hidden which is a red flag deserves further look.
+
+
+so since task1 and task2 are suspicious for different reasons( writable-path, hidden flage) forcing them into one solid AND condition would miss one of them. so must be combined with OR:
+Branch1: Writable Path: \Users\Public\ OR \AppData\Local\Temp\ OR \ProgramData\
+	Low privilege users can write/save to these locations which makes staging easy
+	An Attacker can easily pick a different writable folder or drop directly into an existing directory, this condition alone is easy to Bypass.
+Branch2: (Interpreter + Stealth) Pair Scripts/LOLBin interpreters(powershell OR cmd.exe OR wscript OR cscript OR mshta) AND flags (-WindowStyle Hidden OR -EncodedCommand OR -NoProfile) 
+An attacker can drop -WindowStyle Hidden or change arguments, trades stealth for execution (suicidal)
+
+no single flag is a foolproof
+
+result: T1053.005 Suspicious task creation v1
+ 
+
+(
+  winlog.channel:"Microsoft-Windows-Sysmon/Operational" and event.code:1
+  and winlog.event_data.Image:*\\schtasks.exe
+  and winlog.event_data.CommandLine:(*/create* or */Create* or */CREATE*)
+  and (
+    winlog.event_data.CommandLine:(*\\Users\\Public\\* or *\\AppData\\Local\\Temp\\* or *\\ProgramData\\*)
+    or (
+      winlog.event_data.CommandLine:(*powershell* or *PowerShell* or *pwsh* or *cmd.exe* or *wscript* or *cscript* or *mshta*)
+      and winlog.event_data.CommandLine:(*WindowStyle*idden* or *windowstyle*idden* or *-enc* or *-EncodedCommand* or *-nop* or *-NoProfile*)
+    )
+  )
+)
+or
+(
+  winlog.channel:"Security" and event.code:4698
+  and (
+    message:("Users\\Public" or "AppData\\Local\\Temp" or "ProgramData")
+    or (
+      message:(powershell or pwsh or cmd.exe or wscript or cscript or mshta)
+      and message:("WindowStyle Hidden" or EncodedCommand or NoProfile)
+    )
+  )
+)
+
+Windows defrag: it shouldn't fire the rule(no writable path, no hiding flags in commandline), it did not 
+TestTask : it shouldn't fire the rule (no writable path, no hiding flags), it did not
+WinUpdateCheck: it must fire rule(powershell + hidden window flag), it did
+SystemHealth: it must fire rule(writable public path), it did
+
+
+
+testing rules:
+
+
+Test:
+	Benign admin script:
+			Command:
+				schtasks /create /tn "NightlyBackup" /tr "powershell.exe -NoProfile -File C:\Scripts\backup.ps1" /sc daily /st 02:00
+
+					Prediction: it will fire an alert because it contains all checkpoints of Sysmon rule: image: schtask, command contains: /create, commandline 		powershell and -NoProfile flag, so regardless if it fires the other part of rule or not it will fire because i connected the sysmon1 and event 4698 with or operation.
+
+					Result: found as expected fired the Sysmon branch.
+ 
+
+	Writable path you didn’t list:
+			Command:
+				schtasks /create /tn "Updater" /tr "C:\Users\Fadi\Downloads\update.exe" /sc daily /st 22:00
+
+					Prediction: it won't fire rule because the location isn't listed in conditions and it contains no interpreter nor flags
+					Result: as expected not found
+	Different creation method:
+			Command:
+				powershell -c "Register-ScheduledTask -TaskName 'PSTask' -Action (New-ScheduledTaskAction -Execute 'C:\Users\Public\check.cmd') -Trigger (New-ScheduledTaskTrigger -Daily -At 22:30)"	
+				
+					Prediction: it has powershell, public folder location, it only doesn't has flags so it will fire an alert 
+					Result: found through event 4698 as expected.
+
+
+other logs captured under the same search query:
+	
+\Systemhealth
+WinUpdateCheck
+
+these logs are captured over a 60 day interval.
+
+6 logs overall 
+Updater : False negative
+NightlyBackup: False positive
+
+
+also HiddenOnly test fired the alert. why? it's simple, let's look at it:
+Command: 
+	schtasks /create /tn "HiddenOnly" /tr "powershell.exe -WindowStyle Hidden -Command Get-Date" /sc daily /st 22:15
+	prediction: it contains schtasks, /create, powershell, -WindowStyle Hidden flag looking at our query/alert rule:
+			it's a Sysmon channel (T) AND Sysmon 1 event (T) AND it's image is schtasks (T) AND commandline contains /create  AND ((command doesn't contain location (F)) OR (contains interpreter powershell(T) AND WindowStyle Hidden flag(T))) T so it's All True, Sysmon branch is fired an alert.
+
+
+
+after testing the T1053.005 Suspicious task creation V1, we saw that we had a false negative "Updater" therefore we will tune this query further more:
+	T1053.005 Suspicious task creation v2:
+(
+  winlog.channel:"Microsoft-Windows-Sysmon/Operational" and event.code:1
+  and winlog.event_data.Image:*\\schtasks.exe
+  and winlog.event_data.CommandLine:(*/create* or */Create* or */CREATE*)
+  and (
+    winlog.event_data.CommandLine:(*\\Users\\Public\\* or *\\Users\\*\\AppData\\* or *\\Users\\*\\Downloads\\* or *\\Windows\\Temp\\* or *\\ProgramData\\*)
+    or (
+      winlog.event_data.CommandLine:(*powershell* or *PowerShell* or *pwsh* or *cmd.exe* or *wscript* or *cscript* or *mshta*)
+      and winlog.event_data.CommandLine:(*WindowStyle*idden* or *windowstyle*idden* or *-enc* or *-EncodedCommand*)
+    )
+  )
+)
+or
+(
+  winlog.channel:"Security" and event.code:4698
+  and (
+    message:("Users\\Public" or "AppData" or Downloads or "Windows\\Temp" or ProgramData)
+    or (
+      message:(powershell or pwsh or cmd.exe or wscript or cscript or mshta)
+      and message:("WindowStyle Hidden" or EncodedCommand)
+    )
+  )
+)
+What we tuned here is the following:
+	removed the Flags: -NoProfile, -nop from stealth flags, Because: it's common in legitimate admin scripts, and it made NightlyBackup a false Poisitive.
+	Added more writable locations (Downloads, AppData generally, Windows\Temp), Updater was a false Negative
+we sacrificed being Exposed to some more False positive because any task that runs software from Downloads or AppData will now fire. the trade was given because tasks being scheduled to run scripts from Downloads is worth investigation.
+
+limitation: 	some missed locations: Desktop,Documents, C:\Temp, network share
+		Evasion in Sysmon branch: -w hidden, rundll32, regsvr32
+		creation method: Sysmon branch only fires on schtasks.exe, 4698 only sees what its text contains
+		False positives when legit scripts run from listed public folders
+		Lab scale: no real baseline
+
+
+
+
+
+
+
+
+
+

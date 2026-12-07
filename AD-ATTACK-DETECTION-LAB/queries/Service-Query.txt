@@ -1,0 +1,42 @@
+(
+	winlog.channel: "System" and winlog.event_id:7045 and winlog.event_data.ImagePath: (*\\Users\\*\\AppData\\* or *\\Users\\Public\\* or *\\Downloads\\* or *\\Desktop\\* or *\\ProgramData\\* or *\\Windows\\Temp\\* or *\\Local\\Temp\\* or *cmd.exe* or *powershell.exe* or *rundll32.exe* or *mshta.exe* or *wscript* or *cscript.exe* ) and not winlog.event_data.ImagePath: (C\:\\ProgramData\\Microsoft\\Windows*Defender\\* or C\:\\ProgramData\\Microsoft\\windows*defender\\*)
+)
+or
+(
+	winlog.channel: "Security" and winlog.event_id:4697 and winlog.event_data.ServiceFileName: (*\\ProgramData\\* or *\\Users\\Public\\* or *\\Downloads\\* or *\\Desktop\\* or *\\Users\\*\\AppData\\* or *cmd.exe* or *powershell.exe* or *rundll32.exe* or *mshta.exe* or *wscript* or *cscript.exe* or *\\Windows\\Temp\\* or *\\Local\\Temp\\*) and not winlog.event_data.ServiceFileName: (C\:\\ProgramData\\Microsoft\\Windows*Defender\\* or C\:\\ProgramData\\Microsoft\\windows*defender\\*)
+)
+or
+(
+	winlog.channel: "Microsoft-Windows-Sysmon/Operational" and winlog.event_id: 1 and winlog.event_data.Image:*\\sc.exe and winlog.event_data.CommandLine:(*create* or *Create* or *CREATE*)
+ and (winlog.event_data.CommandLine: ( *powershell* or *PowerShell* or *pwsh* or *cmd.exe* or *wscript* or *cscript* or *mshta*) or winlog.event_data.CommandLine:(*WindowStyle*idden* or *windowstyle*idden* or *-enc* or *-EncodedCommand*))
+)
+or
+(
+  winlog.channel: "Microsoft-Windows-Sysmon/Operational" and
+  winlog.event_id: 13 and
+  winlog.event_data.TargetObject: (
+    *\\Services\\*\\ImagePath or
+    *\\Services\\*\\Parameters\\ServiceDll
+  ) and
+  (
+    winlog.event_data.Details: (
+      *\\cmd.exe* or
+      *\\powershell.exe* or
+      *\\pwsh.exe* or
+      *\\wscript.exe* or
+      *\\cscript.exe* or
+      *\\mshta.exe* or
+      *\\rundll32.exe* or
+      *\\regsvr32.exe*
+    ) or
+   not winlog.event_data.Details: (
+  C\:\\Windows\\System32\\* or C\:\\Windows\\system32\\*
+  or C\:\\Windows\\Sysmon64.exe* or C\:\\Windows\\SysmonDrv.sys*
+  or \\SystemRoot\\System32\\* or \\SystemRoot\\system32\\*
+  or %SystemRoot%\\* or system32\\DRIVERS\\* or system32\\drivers\\*
+  or \"C\:\\Program*Files*\\Microsoft\\Edge\\Application\\*
+  or \"C\:\\Program*Files\\Winlogbeat\\*
+  or C\:\\ProgramData\\Microsoft\\Windows*Defender\\*
+    )
+  )
+)

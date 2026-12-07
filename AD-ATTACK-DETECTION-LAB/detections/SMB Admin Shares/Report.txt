@@ -1,0 +1,167 @@
+Detection
+
+pre-Knowledge: Network shares are hidden administrative Folders/Drives created by Windows over SMB(A protocol for sharing services on same Network/Domain) so administrators can remotely troubleshoot, copy files & logs, deploy software or scripts and running remote management tasks. C$, ADMIN$ and IPC$ are network Shares.
+C$ Exposes the root of the C: Drive over network, other drivers could be accessed in same pattern D$ , E$
+
+Summary:
+	Adversaries may use Valid accounts to interact with a remote network share using SMB protocol to move laterally through the network(SMB allows lateral movement).
+	Adversaries may use this technique in parallel with administrator-privilege accounts to remotely access a networked system over SMB protocol to: 1-interact with systems using remote procedure calls. 2-transfer files. 3-run transferred binaries through remote Execution.
+	Example execution techniques that rely on authenticated sessions over SMB:
+		Scheduled Task, Service Execution, Windows Management Instrumentation
+	Adversaries can also use NTLM hashes to access administrator shares on systems with Pass the Hash.
+
+Goal: The Attacker wants to use network shares to perform one those actions on other machines on same domain:  maybe transfer malicious files or run malicious scripts, etc.
+	in order to do that the attacker need: 1- a valid account with admin-privileges
+	what gives them this: admin password leakage. 
+	
+
+Categorization: Technique: T1021, Sub-Technique: T1021.002, Tactic: Lateral Movement
+
+
+Technical Context:
+	we're testing these :
+		As Admin:dir \\DC01.AdLab.local\C$ and dir \\DC01.AdLab.local\ADMIN$ (S)
+			 dir \\DC01.AdLab.local\c$ and dir \\DC01.AdLab.local\admin$ (S)
+			 dir \\192.168.56.10\C$ (S)
+		As normal user: dir \\DC01.AdLab.local\SYSVOL (N) and dir \\DC01.AdLab.local\NETLOGON (N) and dir \\DC01.AdLab.local\C$ (HOLD) and runas /netonly /user:ADLAB\Administrator cmd (S)
+	What we expect:
+		from DC01: events: 5140: network share object was accessed, Important fields:
+		winlog.event_data.ShareName, Winlog.event_data.IpAddress, Winlog.event_data.SubjectUserName, Winlog.event_data.SubjectLogonId, winlog.event_data.AccessMask
+		4624:
+			winlog.event_data.TargetLogonId, winlog.event_data.LogonType, winlog.event_data.AuthenticationPackageName
+		4672: special privilege assigned to new logon
+			winlog.event_data.SubjectLogonId, winlog.event_data.PrivilegeList
+				Privileges: 
+					SeDebugPrivilege: allows dumping passwords from LSASS memory
+					SeTakeOwnershipPrivilege: allows taking control of any file/object
+					SeBackupPrivilege/SeRestorePrivilege: allows reading/writing any file, bypassing permissions
+					SeImpersonatePrivilege: often abused for privilege escalation
+					SeSecurityPrivilege: Can read and clear the Windows Security Event Log (used by attackers to wipe their tracks)
+					SeLoadDriverPrivilege: Can load kernel drivers (used in BYOVD—Bring Your Own Vulnerable Driver—attacks to blind EDRs).
+					SeSystemEnvironmentPrivilege: Can modify firmware/BIOS environment variables.
+					• SeDelegateSessionUserImpersonatePrivilege / SeEnableDelegationPrivilege: Can abuse Kerberos delegation to impersonate other users across the domain.
+
+
+					
+		from WS01: events: 4648: A logon was attempted using Explicit credentials, when a user or process specifies different credentials then their current session (runas /netonly)
+			winlog.event_data.SubjectUserName, winlog.event_data.TargetUserName
+			winlog.event_data.TargetServerName, winlog.event_data.ProcessName
+			
+
+ 		Sysmon 1 
+			winlog.event_data.User, winlog.event_data.CommandLine
+
+		Baseline:
+			5140:
+ 
+			1- Ip: fe80::c1fc:f425:8e62:9545, SubjectUserName: DC01$, Shared objects: \\*\SYSVOL, Count: 317, the count is high, it's not rare, system users frequently access SYSVOL because it includes GPOs registry files, 				security settings scripts organized by domain policyand every user in domain checks sysvol at boot, at user logon and automatically every 90 minutes in background, users have only read access, attacker 				might access it in search for old scripts containing passwords, but this case needs context to be ruled.
+				none of our tests was targeting this specific object as DC01. BENIGN
+			2- Ip: fe80::c1fc:f425:8e62:9545, SubjectUserName: DC01$, Shared objects: \\*\IPC$,  Count: 147, the count is relatively high, it's not rare, system users frequently access IPC$ because it allows programs on 					different computers to talk to each other over SMB, so it's highly used because basic network communication depends on it.
+				Attackers might abuse it for SMB enumeration and remote execution via named pipes: PsExec, atexec,smbexec, still needs context to be ruled as attack.
+				none of our tests were targeting IPC$ from DC01, BENIGN
+			3- Ip: 192.168.56.30, SubjectUserName: WS01$, Shared object: \\*\IPC$, Count: 53, its relatively med-high count to our lab, it's not rare, none of our tests were targeting IPC$ from WS01, BENIGN
+			4- Ip: fe80::c1fc:f425:8e62:9545, SubjectUserName: Administrator, Shared object: \\*\IPC$, count 22, med count, normally it's worth taking a fast look, if in large scale system, but in private small lab it's 				not. none of our tests were targeting the IPC$, BENIGN
+			5- Ip: fe80::c1fc:f425:8e62:9545, SubjectUserName: Administrator, Shared object: \\*\SYSVOL, count 21,  med count, normally it's worth taking a fast look, if in large scale system, but in private small lab it's 				not. none of our tests were targeting the SYSVOL as administrator. BENIGN
+			6- Ip: 192.168.56.30, SubjectUserName: WS01$, Shared object: \\*\SYSVOL, count: 19, med count, probably the machine\system using SYSVOL for checking at boot, logon gpo updates, none of our tests were targeting 				SYSVOL as WS01, BENIGN
+			7- Ip: 192.168.56.10, SubjectUserName: DC01$, Shared object: \\*\SYSVOL, count: 18, med count,  probably the machine\system using SYSVOL for checking at boot, logon gpo updates, none of our tests were targeting 				SYSVOL as WS01, BENIGN
+			8- Ip: 192.168.56.10, SubjectUserName: DC01$, Shared object: \\*\IPC$, count: 8, med-low count, probably the machine\system using IPC$ for network connection puposes, none of our tests were targeting IPC$,BENIGN
+			9- Ip: 192.168.56.30, SubjectUserName: Fadi, Shared object: \\*\IPC$, count 7, med-low count, probably the machine\system using IPC$ for network connection puposes, none of our tests were targeting IPC$,BENIGN
+			10- Ip: 192.168.56.30, SubjectUserName: Administrator, Shared object: \\*\IPC$, count 6, med-low count, probably the machine\system using IPC$ for network connection puposes, none of our tests were targeting IPC$,BENIGN
+			11- Ip: 192.168.56.30, SubjectUserName: Administrator, Shared object: \\*\C$, count 5, Low count, worth looking at,  4 of our tests were targeting the C$ object as Admin, it's Suspicious, needs a look because normal domain users have zero access to C$ and windows doesn't allow automatic access in background to it.
+			12- Ip: 192.168.56.30, SubjectUserName: Administrator, Shared object: \\*\ADMIN$, count 4, low count, worth looking at, 2 of our tests were targeting the ADMIN$ object as admin, it's Suspicious, needs a look because it's stricted to Local admin on domain, targeted by attackers because it contains access to every C:/Windows installation directory on every machine in domain. needs further look. SUSPICIOUS
+			13- Ip: ::1, SubjectUserName: Administrator, Shared object: \\*\C$, count 4, Low count, Ip address is loopback address, needs a look but my instinct says it's not necessarily suspicious unlike previous access to C$.
+			14- Ip: ::1, SubjectUserName: Administrator, Shared object: \\*\IPC, count 4, low count, none of our tests targets IPC, probably network related usage.
+			15- Ip: 192.168.56.30, SubjectUserName: Fadi, Shared object: \\*\NETLOGON, count 2, low count, one of our tests was specifically targeting NETLOGON as Fadi, but is NETLOGON access suspicious? maybe, it's usually highly accessed because it contains logon scripts, system policies and network config scripts, so whenever a user logs on the domain, he automatically connects to NETLOGON to for multiple checks, it might be suspicious because it might be used for reconnaissance attacks to get logon script. the decision is made after further look.
+			16- Ip: 192.168.56.30, SubjectUserName: Fadi, Shared object: \\*\SYSVOL, count 2, low count, one of our tests was specifically targeting SYSVOL as Fadi, needs further look, but usually it's BENIGN
+			17- Ip: fe80::c1fc:f425:8e62:9545, SubjectUserName: Administrator, Shared object: \\*\C$, count 1, worth a look low count + access to C$. Suspicious
+			18- Ip: 192.168.56.30 SubjectUserName: Administrator, Shared object: \\*\SYSVOL, count 1, worth a look but more likely to be benign.
+
+Benign: Rows 1-10,14,
+Test: Rows 11,12,15,16,18:
+		15,16,18 BENGIN TESTS
+		11,12 Tests to investigate
+		13,17 our diagnostic/troubleshooting, execluded them in rule to reduce false positives
+
+			4672:
+			1- SubjectUserName: DC01$, List of Privileges:
+			SeSecurityPrivilege SeBackupPrivilege SeRestorePrivilege SeTakeOwnershipPrivilege SeDebugPrivilege SeSystemEnvironmentPrivilege SeLoadDriverPrivilege SeImpersonatePrivilege 								SeDelegateSessionUserImpersonatePrivilege SeEnableDelegationPrivilege.
+			Count: 6606. NOISY
+			2- SubjectUserName: SYSTEM, List of Privileges: SeAssignPrimaryTokenPrivilege SeTcbPrivilege SeSecurityPrivilege SeTakeOwnershipPrivilege SeLoadDriverPrivilege SeBackupPrivilege SeRestorePrivilege 					SeDebugPrivilege SeAuditPrivilege SeSystemEnvironmentPrivilege SeImpersonatePrivilege SeDelegateSessionUserImpersonatePrivilege
+			Count: 1684 NOISY
+			3- SubjectUserName: DWM-1, List of Privileges: SeAssignPrimaryTokenPrivilege SeAuditPrivilege SeImpersonatePrivilege
+			Count: 36
+			4- SubjectUserName: Local Service, List of Privileges: SeAssignPrimaryTokenPrivilege SeAuditPrivilege SeImpersonatePrivilege.
+			Count: 36
+			5- SubjectUserName: Network Service, List of Privileges: SeAssignPrimaryTokenPrivilege SeAuditPrivilege SeImpersonatePrivilege.
+			Count: 36
+			6- SubjectUserName: DWM-1, List of Privileges: SeAssignPrimaryTokenPrivilege SeAuditPrivilege
+			Count: 36
+			7- SubjectUserName: Administrator, List of Privileges: SeSecurityPrivilege SeBackupPrivilege SeRestorePrivilege SeTakeOwnershipPrivilege SeDebugPrivilege SeSystemEnvironmentPrivilege SeLoadDriverPrivilege 				SeImpersonatePrivilege SeDelegateSessionUserImpersonatePrivilege SeEnableDelegationPrivilege.
+			Count: 33
+			8- SubjectUserName: DC01$, List of Privileges: SeAuditPrivilege SeImpersonatePrivilege SeAssignPrimaryTokenPrivilege
+			Count: 20
+
+			Baseline Analysis:
+				there are hundreds of normal logs coming from SYSVOL,NETLOGON,IPC$ because they were made to provide services to normal users, we need to flag them out of our rule query so we can avoid large number of 				false positives, we need to focus first on C$ and ADMIN$ objects since they're restricted to admins on domain and contain read and write access unlike SYSVOL, NETLOGON,IPC$ who only contain read only 				access, but still these objects might be used by attackers so we need more specified restriction of files in them.
+				as we see DC01,SYSTEM,Administrator have the default high-risk privilege that can't be granted to anyone else.
+				if we detect an abnormal access to network shares we need to monitor the privileges granted in domain if any high privileges were granted to unusual users an escalation is the right choice.
+
+				What we saw:
+			5140 on DC01 (source 192.168.56.30, Acc: Administrator): C$ 5 events, ADMIN$ 4 events (baseline rows 11, 12 bleow). Fadi on SYSVOL 2 and NETLOGON 2 (rows 15 and 16)
+			4624 used for the pivot: type 3, Kerberos, from 192.168.56.30, 07:48:11.632, logon 0x12dbdf.
+			Lowercase tests (c$, admin$): no lowercase rows appear in baseline table, the log write share names in uppercase.
+			By IP tests (\\192.168.56.10\C$): 4624 authentication package NTLM			runas /netonly: 4648 appears on ws01, 4624 logon type 9 on ws01
+			Sysmon 1 on ws01 for the commands we type they were found.		
+
+				Query: 
+				event.code : 5140 and winlog.event_data.ShareName : (*\\C$ or *\\c$ or *\\ADMIN$ or *\\admin$) and not winlog.event_data.IpAddress : ("::1" or "127.0.0.1" or "192.168.56.10" or "fe80::c1fc:f425:8e62:9545")
+
+
+pivot: 
+Start: 5140 at Nov 30, 2026 07:48:11.743 UTC | account: Administrator | LogonId: 0x12dbdf
+Search: event.code : 4624 and winlog.event_data.TargetLogonId : 0x12dbdf
+Found: 4624 at: Nov 30, 2026 07:48:11.632 | LogonType : 3 | Authentication package: Kerberos | Ip: 192.168.56.30 | TargetUserName: Administrator same logon id as the 5140 subjectusername.
+Finding: Someone logged on at 07:48:11.632 from Ip 192.168.56.30 which is the Ip of the WS01, logged in as admin, tried to access sensitive shares C$ and ADMIN$ on same session.
+is this a normal behavior from this machine? no, studying baseline shows that accessing C$ or ADMIN$ is extremely rare, accessing them from this source is hugely suspicious.
+the connection was properly by name because the authentication is Kerberos, when accessing by Ip forces NTLM authentication. we need to further study what happened on target in next 10 mins, a change of privileges, service creation, scheduling tasks, a record of sensitive file access --> Immediately escalate.
+
+Strategy Abstract:
+Hypothesis:  If an attacker connects to an admin share on DC01, I expect on DC01 a 4624 logon of type 3 from WS01's IP address, a 4672 for the privileged account, and a 5140 share-access event for the C$ or ADMIN$ share.
+
+Likely false positives: administrators, backup tools and software deployment.
+what separates it from normal? s admin-share access from a workstation, by an unexpected account.
+
+Blind Spots, Assumptions:
+
+A real admin looks identical to an attacker in one event.
+Your lab has one workstation, so the normal admin source machine isn't known.
+Only successful connections are audited, and 5145 (which files were touched) isn't enabled.
+Address exclusions are hard-coded and need maintenance.
+An attacker already on DC01 would be excluded.
+The source machine may show nothing (a dir command starts no new process)
+File Share auditing is only enabled on DC01, connections to WS01's shares are invisisble to this rule
+
+False Positives: 
+No false positives, nothing normal ever touches C$ or ADMIN$ in our domain.
+9 matches oer the 60 days (Baseline rows 11 and 12: 5 on C$ and 4 on ADMIN$ ; all of them are our own tests)
+
+
+
+Validation:
+Test table:
+A1/A2: C$ and ADMIN$ as Administrator | label: suspicious | Prediction: fires | Did fire? Yes
+A3: lowercase c$ and admin$ | label: suspicious | Prediction: fired | Did fire? Yes
+A4: by IP | label: suspicious | Prediction: fired | Did fire? Yes
+B: runas /netonly, C$ | label: Suspicious | Prediction: fired | Did fire? Yes
+C: Fadi on SYSVOL,NETLOGON | label : Benign | Prediction: Silent | Did fire? no
+D: Fadi tries on C$ | label : Suspicious, needs extra look to fully rule | Prediction silent | Did fire? no | it was silent because failed attempts ID 5145 isn't audited, so alert is firing only on success.
+E: DC01 reads it's own C$ | label : Benign | Prediction: silent | Did fire? no 
+
+
+
+Priority:
+the target is a domain controller, so reaching it's drive means domain compromise. 3
+Confidence: 3
+Score: 6. SO HIGH
+
+

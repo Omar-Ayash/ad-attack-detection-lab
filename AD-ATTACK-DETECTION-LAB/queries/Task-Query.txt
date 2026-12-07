@@ -1,0 +1,23 @@
+(
+  winlog.channel:"Microsoft-Windows-Sysmon/Operational" and event.code:1
+  and winlog.event_data.Image:*\\schtasks.exe
+  and winlog.event_data.CommandLine:(*/create* or */Create* or */CREATE*)
+  and (
+    winlog.event_data.CommandLine:(*\\Users\\Public\\* or *\\Users\\*\\AppData\\* or *\\Users\\*\\Downloads\\* or *\\Windows\\Temp\\* or *\\ProgramData\\*)
+    or (
+      winlog.event_data.CommandLine:(*powershell* or *PowerShell* or *pwsh* or *cmd.exe* or *wscript* or *cscript* or *mshta*)
+      and winlog.event_data.CommandLine:(*WindowStyle*idden* or *windowstyle*idden* or *-enc* or *-EncodedCommand*)
+    )
+  )
+)
+or
+(
+  winlog.channel:"Security" and event.code:4698
+  and (
+    message:("Users\\Public" or "AppData" or Downloads or "Windows\\Temp" or ProgramData)
+    or (
+      message:(powershell or pwsh or cmd.exe or wscript or cscript or mshta)
+      and message:("WindowStyle Hidden" or EncodedCommand)
+    )
+  )
+)
